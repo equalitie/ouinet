@@ -121,7 +121,23 @@ public:
 
   sign::SecretKey cache_private_key() const { return _ed25519_private_key; }
 
-  asio::ssl::context &origin_ssl_ctx() { return _origin_ssl_ctx; }
+  std::shared_ptr<asio::ssl::context> origin_ssl_ctx() const {
+    return _origin_ssl_ctx;
+  }
+  std::string_view origin_ca_cert_store_path() const {
+    return _origin_ca_cert_store_path;
+  }
+  bool is_origin_ca_cert_store_auto_update_enabled() const {
+    return _origin_ca_cert_store_auto_update;
+  }
+  // reload_origin_ssl_ctx expects new_ctx to already have data from
+  // updated_filename. If _origin_ca_cert_store_path is a directory, all other
+  // files there will be loaded by reload_origin_ssl_ctx.
+  // This expectation is here because ca-updater already loads the newly
+  // downloaded file to verify if the downloaded data actually loads.
+  // Since it's already loaded, there's no need to waste it.
+  void reload_origin_ssl_ctx(asio::ssl::context &&new_ctx,
+                             std::string_view updated_filename, Async &yield);
 
   const std::optional<I2pService::Config> &i2p_service_config() const {
     return _i2p_service_config;
@@ -152,9 +168,9 @@ private:
   bool _listen_on_i2p = false;
   size_t _i2p_hops_per_tunnel = 3;
 
-  std::string _tls_ca_cert_store_dir;
-  std::vector<std::string> _tls_ca_cert_store_files;
-  asio::ssl::context _origin_ssl_ctx{asio::ssl::context::tls_client};
+  std::string _origin_ca_cert_store_path;
+  bool _origin_ca_cert_store_auto_update;
+  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx;
 
   boost::optional<asio::ip::tcp::endpoint> _tcp_endpoint;
   boost::optional<asio::ip::tcp::endpoint> _tcp_tls_endpoint;

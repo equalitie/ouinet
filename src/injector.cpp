@@ -58,6 +58,7 @@
 
 #include "cxx/dns.h"
 #include "cxx/metrics.h"
+#include "ssl/ca_updater.h"
 
 namespace ouinet {
 
@@ -376,7 +377,8 @@ class InjectorCacheControl {
         return std::unexpected(socket.error());
 
       if (url->scheme == "https") {
-        auto c = ssl::util::client_handshake(std::move(*socket), ssl_ctx,
+        auto c = ssl::util::client_handshake(std::move(*socket),
+                                             ssl::SslContextVariant{ssl_ctx},
                                              url->host, yield);
 
         if (!c)
@@ -393,11 +395,12 @@ class InjectorCacheControl {
 public:
   // TODO: Replace this with cancellation support in which fetch_ operations
   // get a signal parameter
-  InjectorCacheControl(AsioExecutor executor, asio::ssl::context &ssl_ctx,
+  InjectorCacheControl(AsioExecutor executor,
+                       std::shared_ptr<asio::ssl::context> ssl_ctx,
                        OriginPools &origin_pools, const InjectorConfig &config,
                        uuid_generator &genuuid)
-      : executor(std::move(executor)), ssl_ctx(ssl_ctx), config(config),
-        genuuid(genuuid), origin_pools(origin_pools) {}
+      : executor(std::move(executor)), ssl_ctx(std::move(ssl_ctx)),
+        config(config), genuuid(genuuid), origin_pools(origin_pools) {}
 
 private:
   std::expected<void, sys::error_code>
@@ -568,7 +571,7 @@ public:
 
 private:
   AsioExecutor executor;
-  asio::ssl::context &ssl_ctx;
+  std::shared_ptr<asio::ssl::context> ssl_ctx;
   const InjectorConfig &config;
   uuid_generator &genuuid;
   OriginPools &origin_pools;
@@ -930,7 +933,7 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
         make_unique<ouiservice::TcpOuiServiceServer>(_exec, endpoint));
   }
 
-  _ssl_context =
+  _server_ssl_context =
       std::make_unique<asio::ssl::context>(ssl::util::get_server_context(
           tls_certificate->pem_certificate(),
           tls_certificate->pem_private_key(), tls_certificate->pem_dh_param()));
@@ -943,7 +946,7 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
 
     auto base = make_unique<ouiservice::TcpOuiServiceServer>(_exec, endpoint);
     proxy_server->add(make_unique<ouiservice::TlsOuiServiceServer>(
-        _exec, std::move(base), *_ssl_context));
+        _exec, std::move(base), *_server_ssl_context));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1042,7 +1045,7 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
     for (auto &socket : tls_sockets) {
       auto base = make_unique<ouiservice::UtpOuiServiceServer>(socket);
       proxy_server->add(make_unique<ouiservice::TlsOuiServiceServer>(
-          _exec, std::move(base), *_ssl_context));
+          _exec, std::move(base), *_server_ssl_context));
     }
 
     // -------------------------------------------------------------------------------------
@@ -1152,6 +1155,50 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
     // Start listening
     listen(_config, _dns_resolver, *proxy_server, yield);
   });
+
+  /*
+   * CA cert auto updater @TODO:
+   * Implement file downloading method and was_stopped() logic
+   */
+  if (_config.is_origin_ca_cert_store_auto_update_enabled()) {
+    spawn_detached(
+        _exec, _cancel, _inner->_trace.tag("ca-updater"),
+        [&config = _config](Async yield) {
+          class ClientCAUpdate : public ssl::ca_updater::CACertUpdater {
+          private:
+            InjectorConfig &_config;
+            Async &_yield;
+
+          protected:
+            bool was_stopped() override {
+              throw std::logic_error("was_stopped() not implemented");
+            }
+
+            std::expected<std::string, sys::error_code>
+            download(const std::string_view url,
+                     const std::size_t max_file_size,
+                     const unsigned max_redirects) override {
+              throw std::logic_error("download() not implemented");
+            }
+
+            void on_update(asio::ssl::context &&new_ctx,
+                           const std::string_view cacert_filename) override {
+              _config.reload_origin_ssl_ctx(std::move(new_ctx), cacert_filename,
+                                            _yield);
+            }
+
+          public:
+            ClientCAUpdate(const std::string_view origin_ca_cert_store_path,
+                           InjectorConfig &config, Async &yield)
+                : CACertUpdater(origin_ca_cert_store_path, yield),
+                  _config(config), _yield(yield) {}
+          };
+          ClientCAUpdate updater{config.origin_ca_cert_store_path(), config,
+                                 yield};
+
+          updater.update_loop();
+        });
+  }
 }
 
 void Injector::stop() {
