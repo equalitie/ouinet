@@ -101,17 +101,17 @@ BaseCertificate::BaseCertificate(const std::string &cn, bool is_ca)
   X509_gmtime_adj(X509_get_notAfter(_x), 15 * ssl::util::ONE_YEAR);
   X509_set_pubkey(_x, _pk);
 
-  X509_NAME *name = X509_get_subject_name(_x);
+  auto name = get_subject_name();
 
   // This function creates and adds the entry, working out the
   // correct string type and performing checks on its length.
-  if (!X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+  if (!X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
                                   (const unsigned char *)cn.c_str(), -1, -1, 0))
     throw runtime_error("Failed in X509_NAME_add_entry_by_txt");
 
   // Its self signed so set the issuer name to be the same as the
   // subject.
-  X509_set_issuer_name(_x, name);
+  X509_set_issuer_name(_x, name.get());
 
   // Add various standard extensions
   if (is_ca) {
@@ -179,8 +179,9 @@ BaseCertificate::BaseCertificate(std::string pem_cert, std::string pem_key,
   }
 }
 
-X509_NAME *BaseCertificate::get_subject_name() const {
-  return X509_get_subject_name(_x);
+BaseCertificate::X509NamePtr BaseCertificate::get_subject_name() const {
+  X509NamePtr name(X509_NAME_dup(X509_get_subject_name(_x)), &X509_NAME_free);
+  return name;
 }
 
 EVP_PKEY *BaseCertificate::get_private_key() const { return _pk; }

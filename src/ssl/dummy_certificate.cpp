@@ -37,14 +37,14 @@ DummyCertificate::DummyCertificate(CACertificate &ca_cert, const string &cn)
   // CN: no wildcard for IPs
   const string wc_cn = is_ip ? cn : ("*." + cn);
 
-  X509_NAME *name = X509_get_subject_name(_x);
+  auto name = get_subject_name();
 
-  if (!X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+  if (!X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
                                   (const unsigned char *)wc_cn.data(),
                                   wc_cn.size(), -1, 0))
     throw runtime_error("Failed in X509_NAME_add_entry_by_txt");
 
-  if (!X509_set_issuer_name(_x, ca_cert.get_subject_name()))
+  if (!X509_set_issuer_name(_x, ca_cert.get_subject_name().get()))
     throw runtime_error("Failed in X509_set_issuer_name");
 
   // SAN: IP type for IPs, DNS type for hostnames
@@ -86,4 +86,9 @@ DummyCertificate &DummyCertificate::operator=(DummyCertificate &&other) {
   _pem_certificate = std::move(other._pem_certificate);
 
   return *this;
+}
+
+DummyCertificate::X509NamePtr DummyCertificate::get_subject_name() const {
+  X509NamePtr name(X509_NAME_dup(X509_get_subject_name(_x)), &X509_NAME_free);
+  return name;
 }
