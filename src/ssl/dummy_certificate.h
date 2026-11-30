@@ -1,6 +1,7 @@
 #pragma once
 
 #include <boost/beast/core/string.hpp>
+#include <memory>
 #include <openssl/x509v3.h>
 #include <string>
 
@@ -21,6 +22,8 @@ public:
 
   DummyCertificate(DummyCertificate &&);
   DummyCertificate &operator=(DummyCertificate &&);
+  using X509NamePtr = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
+  X509NamePtr get_subject_name() const;
 
   const std::string &pem_certificate() const { return _pem_certificate; }
 

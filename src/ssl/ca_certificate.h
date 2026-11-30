@@ -36,7 +36,8 @@ public:
 private:
   friend class DummyCertificate;
 
-  X509_NAME *get_subject_name() const;
+  using X509NamePtr = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
+  X509NamePtr get_subject_name() const;
   EVP_PKEY *get_private_key() const;
 
   unsigned long next_serial_number() { return _next_serial_number++; }
