@@ -588,7 +588,7 @@ private:
     _multi_utp_server = make_unique<ouiservice::MultiUtpServer>(
         _ctx.get_executor(),
         std::vector<asio_utp::udp_multiplexer>{common_udp_multiplexer()},
-        nullptr, _trace);
+        _trace);
 
     yield.tag("accept_utp").spawn([&](Async yield) mutable {
       auto slot =

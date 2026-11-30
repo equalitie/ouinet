@@ -18,8 +18,7 @@ private:
   struct State;
 
 public:
-  MultiUtpServer(AsioExecutor, std::vector<asio_utp::udp_multiplexer>,
-                 boost::asio::ssl::context *ssl_context, Trace);
+  MultiUtpServer(AsioExecutor, std::vector<asio_utp::udp_multiplexer>, Trace);
 
   [[nodiscard]]
   sys::error_code start_listen(Async) override;

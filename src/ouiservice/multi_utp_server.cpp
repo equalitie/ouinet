@@ -57,8 +57,7 @@ struct MultiUtpServer::State {
 
 MultiUtpServer::MultiUtpServer(
     asio::any_io_executor ex,
-    std::vector<asio_utp::udp_multiplexer> multiplexers,
-    boost::asio::ssl::context *ssl_context, Trace trace)
+    std::vector<asio_utp::udp_multiplexer> multiplexers, Trace trace)
     : _accept_queue(ex) {
   if (multiplexers.empty()) {
     LOG_ERROR(trace, " MultiUtpServer: endpoint set is empty!");
@@ -66,13 +65,7 @@ MultiUtpServer::MultiUtpServer(
 
   for (auto &m : multiplexers) {
     auto base = make_unique<ouiservice::UtpOuiServiceServer>(ex, m, trace);
-    if (ssl_context) {
-      auto tls = make_unique<ouiservice::TlsOuiServiceServer>(
-          ex, std::move(base), *ssl_context);
-      _states.emplace_back(new State(ex, std::move(tls)));
-    } else {
-      _states.emplace_back(new State(ex, std::move(base)));
-    }
+    _states.emplace_back(new State(ex, std::move(base)));
   }
 }
 
