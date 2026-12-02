@@ -22,8 +22,7 @@ public:
   TlsOuiServiceServer(asio::any_io_executor ex, BaseServicePtr base,
                       asio::ssl::context &_server_ssl_ctx)
       : _ex(std::move(ex)), _base(std::move(base)),
-        _server_ssl_ctx(_server_ssl_ctx),
-        _accept_queue(_ex, 256) {};
+        _server_ssl_ctx(_server_ssl_ctx), _accept_queue(_ex, 256) {};
 
   [[nodiscard]]
   sys::error_code start_listen(Async) override;
@@ -47,9 +46,10 @@ class OUINET_COMMON_API TlsOuiServiceClient : public OuiServiceClient {
 public:
   using BaseServicePtr = std::unique_ptr<OuiServiceClient>;
 
-  TlsOuiServiceClient(BaseServicePtr base_, ssl::SslContextVariant client_ssl_context)
+  TlsOuiServiceClient(BaseServicePtr base_,
+                      ssl::SslContextVariant client_ssl_context)
       : _base(std::move(base_)),
-      _client_ssl_context(std::move(client_ssl_context)) { }
+        _client_ssl_context(std::move(client_ssl_context)) {}
 
   sys::error_code start(Async yield) override { return _base->start(yield); }
 
