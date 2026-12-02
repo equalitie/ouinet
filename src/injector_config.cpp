@@ -338,15 +338,15 @@ InjectorConfig::InjectorConfig(int argc, const char **argv) {
       _ed25519_private_key.public_key(), http_::protocol_version_current);
 
   {
-    _origin_ssl_ctx.set_verify_mode(asio::ssl::verify_peer);
+    _origin_ssl_ctx->set_verify_mode(asio::ssl::verify_peer);
     if (_tls_ca_cert_store_dir.empty())
       LOG_INFO("--tls-ca-cert-store-dir unset. Will be using CA certificates "
                "provided by the system");
-    ssl::util::load_tls_ca_certificates(_origin_ssl_ctx,
+    ssl::util::load_tls_ca_certificates(*_origin_ssl_ctx,
                                         _tls_ca_cert_store_dir);
     for (auto &verify_file : _tls_ca_cert_store_files) {
       sys::error_code ec;
-      _origin_ssl_ctx.load_verify_file(verify_file, ec);
+      _origin_ssl_ctx->load_verify_file(verify_file, ec);
       if (ec)
         throw error("Failed to load origin CA certificate from \"", verify_file,
                     "\"");

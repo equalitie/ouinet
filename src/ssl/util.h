@@ -14,6 +14,7 @@
 #include "or_throw.h"
 #include "util/async.h"
 #include "util/ssl_stream.h"
+#include "ssl/context.h"
 
 namespace ouinet::ssl::util {
 
@@ -53,7 +54,7 @@ static inline std::string read_bio(BIO *bio) {
 // using SNI.  Verification against a valid CA is done in any case.
 template <class Stream>
 static inline std::expected<ouinet::GenericStream, sys::error_code>
-client_handshake(Stream &&con, boost::asio::ssl::context &ssl_context,
+client_handshake(Stream &&con, ouinet::ssl::SslContextVariant ssl_ctx,
                  const std::string &host, Async yield) {
   using namespace std;
   using namespace ouinet;
@@ -61,7 +62,7 @@ client_handshake(Stream &&con, boost::asio::ssl::context &ssl_context,
 
   boost::system::error_code ec;
 
-  auto ssl_sock = SslStream<Stream>(std::move(con), ssl_context);
+  auto ssl_sock = SslStream<Stream>(std::move(con), std::move(ssl_ctx));
   bool check_host = host.length() > 0;
 
   if (check_host)

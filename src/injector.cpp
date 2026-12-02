@@ -370,7 +370,7 @@ class InjectorCacheControl {
         return std::unexpected(socket.error());
 
       if (url->scheme == "https") {
-        auto c = ssl::util::client_handshake(std::move(*socket), ssl_ctx,
+        auto c = ssl::util::client_handshake(std::move(*socket), ssl::SslContextVariant{ssl_ctx},
                                              url->host, yield);
 
         if (!c)
@@ -387,10 +387,10 @@ class InjectorCacheControl {
 public:
   // TODO: Replace this with cancellation support in which fetch_ operations
   // get a signal parameter
-  InjectorCacheControl(AsioExecutor executor, asio::ssl::context &ssl_ctx,
+  InjectorCacheControl(AsioExecutor executor, std::shared_ptr<asio::ssl::context> ssl_ctx,
                        OriginPools &origin_pools, const InjectorConfig &config,
                        uuid_generator &genuuid)
-      : executor(std::move(executor)), ssl_ctx(ssl_ctx), config(config),
+      : executor(std::move(executor)), ssl_ctx(std::move(ssl_ctx)), config(config),
         genuuid(genuuid), origin_pools(origin_pools) {}
 
 private:
@@ -562,7 +562,7 @@ public:
 
 private:
   AsioExecutor executor;
-  asio::ssl::context &ssl_ctx;
+  std::shared_ptr<asio::ssl::context> ssl_ctx;
   const InjectorConfig &config;
   uuid_generator &genuuid;
   OriginPools &origin_pools;
@@ -924,7 +924,7 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
         make_unique<ouiservice::TcpOuiServiceServer>(_exec, endpoint));
   }
 
-  _ssl_context =
+  _server_ssl_context =
       std::make_unique<asio::ssl::context>(ssl::util::get_server_context(
           tls_certificate->pem_certificate(),
           tls_certificate->pem_private_key(), tls_certificate->pem_dh_param()));
@@ -937,7 +937,7 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
 
     auto base = make_unique<ouiservice::TcpOuiServiceServer>(_exec, endpoint);
     proxy_server->add(make_unique<ouiservice::TlsOuiServiceServer>(
-        _exec, std::move(base), *_ssl_context));
+        _exec, std::move(base), *_server_ssl_context));
   }
 
   auto create_multiplexer = [exec = _exec, trace](asio::ip::udp::endpoint ep) {
@@ -982,7 +982,7 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
       util::create_state_file(_config.repo_root() / "endpoint-utp-tls",
                               util::str(*local_ep));
       proxy_server->add(make_unique<ouiservice::TlsOuiServiceServer>(
-          _exec, std::move(base), *_ssl_context));
+          _exec, std::move(base), *_server_ssl_context));
 
     } else {
       LOG_ERROR(trace, " Failed to start uTP/TLS service on ",

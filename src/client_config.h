@@ -144,7 +144,10 @@ public:
     return _tls_injector_cert_path;
   }
 
-  asio::ssl::context &origin_ssl_ctx() { return _origin_ssl_ctx; }
+  std::shared_ptr<asio::ssl::context> origin_ssl_ctx() const {
+    return _origin_ssl_ctx;
+  }
+  void reload_origin_ssl_ctx();
 
   size_t i2p_hops_per_tunnel() const { return _i2p_hops_per_tunnel; }
 
@@ -380,7 +383,7 @@ private:
 
   std::string _tls_ca_cert_store_dir;
   std::vector<std::string> _tls_ca_cert_store_files;
-  asio::ssl::context _origin_ssl_ctx{asio::ssl::context::tls_client};
+  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx = std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client );
   std::string _tls_ca_cert_cn = "Your own local Ouinet client";
 
   ExtraBtBsServers _bt_bootstrap_extras;

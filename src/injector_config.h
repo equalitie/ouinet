@@ -112,7 +112,9 @@ public:
 
   sign::SecretKey cache_private_key() const { return _ed25519_private_key; }
 
-  asio::ssl::context &origin_ssl_ctx() { return _origin_ssl_ctx; }
+  std::shared_ptr<asio::ssl::context> origin_ssl_ctx() const {
+    return _origin_ssl_ctx;
+  }
 
   const std::optional<I2pService::Config> &i2p_service_config() const {
     return _i2p_service_config;
@@ -143,7 +145,7 @@ private:
 
   std::string _tls_ca_cert_store_dir;
   std::vector<std::string> _tls_ca_cert_store_files;
-  asio::ssl::context _origin_ssl_ctx{asio::ssl::context::tls_client};
+  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx = std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client );
 
   boost::optional<asio::ip::tcp::endpoint> _tcp_endpoint;
   boost::optional<asio::ip::tcp::endpoint> _tcp_tls_endpoint;
