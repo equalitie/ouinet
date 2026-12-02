@@ -1,7 +1,7 @@
 #pragma once
 
-#include <variant>
 #include <boost/asio/ssl/context.hpp>
+#include <variant>
 
 namespace ouinet::ssl {
 
@@ -16,28 +16,28 @@ public:
   explicit SslContextVariant(asio::ssl::context &ctx) : _storage(ctx) {}
 
   // consumes context to make this object the initial holder of shared_ptr
-  explicit SslContextVariant(asio::ssl::context &&ctx) :
-    _storage(std::make_shared<asio::ssl::context>(std::move(ctx))) {}
+  explicit SslContextVariant(asio::ssl::context &&ctx)
+      : _storage(std::make_shared<asio::ssl::context>(std::move(ctx))) {}
 
   explicit SslContextVariant(std::shared_ptr<asio::ssl::context> ctx)
-    : _storage(std::move(ctx)) {}
+      : _storage(std::move(ctx)) {}
 
   [[nodiscard]]
   asio::ssl::context &get_ssl_context_ref() const {
-    if (const auto* wrapper = std::get_if<0>(&_storage)) {
+    if (const auto *wrapper = std::get_if<0>(&_storage)) {
       return wrapper->get();
     }
-    const auto& ptr = std::get<1>(_storage);
+    const auto &ptr = std::get<1>(_storage);
     if (!ptr) {
       throw std::invalid_argument("SSLContextVariant contains null shared_ptr");
     }
     return *ptr;
   }
+
 private:
-  std::variant<
-    std::reference_wrapper<asio::ssl::context>,
-    std::shared_ptr<asio::ssl::context>
-  > _storage;
+  std::variant<std::reference_wrapper<asio::ssl::context>,
+               std::shared_ptr<asio::ssl::context>>
+      _storage;
 };
 
-}
+} // namespace ouinet::ssl
