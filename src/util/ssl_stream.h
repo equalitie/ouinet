@@ -20,10 +20,9 @@ public:
   using executor_type = InnerStream::executor_type;
 
   explicit SslStream(InnerStream inner, ssl::SslContextVariant ssl_context)
-      : _executor(inner.get_executor()),
-        _ssl_context(std::move(ssl_context)),
+      : _executor(inner.get_executor()), _ssl_context(std::move(ssl_context)),
         _shared(std::make_shared<asio::ssl::stream<InnerStream>>(
-          std::move(inner), _ssl_context.get_ssl_context_ref())) {}
+            std::move(inner), _ssl_context.get_ssl_context_ref())) {}
 
   SslStream(SslStream &&) = default;
 
