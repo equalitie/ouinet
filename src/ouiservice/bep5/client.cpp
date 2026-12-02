@@ -702,8 +702,9 @@ Bep5Client::connect_single(OuiServiceClient &cli, bool use_tls, Async yield) {
     return std::unexpected(asio::error::bad_descriptor);
   }
 
-  return ssl::util::client_handshake(std::move(*con), *_injector_tls_ctx, "",
-                                     yield);
+  return ssl::util::client_handshake(std::move(*con),
+                                     ssl::SslContextVariant(*_injector_tls_ctx),
+                                     "", yield);
 }
 
 Bep5Client::~Bep5Client() {

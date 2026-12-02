@@ -814,27 +814,33 @@ ClientConfig::ClientConfig(int argc, const char *argv[]) {
     _allow_private_targets = true;
   }
 
-  {
-    _origin_ssl_ctx.set_verify_mode(asio::ssl::verify_peer);
-    if (_tls_ca_cert_store_dir.empty())
-      LOG_INFO("--tls-ca-cert-store-dir unset. Will be using CA certificates "
-               "provided by the system");
-    ssl::util::load_tls_ca_certificates(_origin_ssl_ctx,
-                                        _tls_ca_cert_store_dir);
-    for (auto &verify_file : _tls_ca_cert_store_files) {
-      sys::error_code ec;
-      _origin_ssl_ctx.load_verify_file(verify_file, ec);
-      if (ec)
-        throw error("Failed to load origin CA certificate from \"", verify_file,
-                    "\"");
-    }
-  }
+  reload_origin_ssl_ctx();
 
   _metrics = MetricsConfig::parse(vm);
 
   _i2p_service_config = parse_i2p_service_config(vm, _repo_root);
 
   save_persistent(); // only if no errors happened
+}
+
+void ClientConfig::reload_origin_ssl_ctx() {
+  auto origin_ssl_ctx = std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client );
+
+  origin_ssl_ctx->set_verify_mode(asio::ssl::verify_peer);
+  if (_tls_ca_cert_store_dir.empty())
+    LOG_INFO("--tls-ca-cert-store-dir unset. Will be using CA certificates "
+             "provided by the system");
+  ssl::util::load_tls_ca_certificates(*origin_ssl_ctx,
+                                      _tls_ca_cert_store_dir);
+  for (auto &verify_file : _tls_ca_cert_store_files) {
+    sys::error_code ec;
+    origin_ssl_ctx->load_verify_file(verify_file, ec);
+    if (ec)
+      throw error("Failed to load origin CA certificate from \"", verify_file,
+                  "\"");
+  }
+
+  _origin_ssl_ctx = std::move(origin_ssl_ctx);
 }
 
 std::vector<std::vector<MetricsServerConfig *>>
