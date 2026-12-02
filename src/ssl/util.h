@@ -12,9 +12,9 @@
 #include "api.h"
 #include "generic_stream.h"
 #include "or_throw.h"
+#include "ssl/context.h"
 #include "util/async.h"
 #include "util/ssl_stream.h"
-#include "ssl/context.h"
 
 namespace ouinet::ssl::util {
 
