@@ -7,6 +7,7 @@
 #include "../util/async.h"
 #include "../util/cancel.h"
 #include "api.h"
+#include "ssl/context.h"
 
 namespace ouinet {
 
@@ -19,8 +20,9 @@ public:
   using BaseServicePtr = std::unique_ptr<OuiServiceImplementationServer>;
 
   TlsOuiServiceServer(asio::any_io_executor ex, BaseServicePtr base,
-                      asio::ssl::context &context)
-      : _ex(std::move(ex)), _base(std::move(base)), _ssl_context(context),
+                      asio::ssl::context &_server_ssl_ctx)
+      : _ex(std::move(ex)), _base(std::move(base)),
+        _server_ssl_ctx(_server_ssl_ctx),
         _accept_queue(_ex, 256) {};
 
   [[nodiscard]]
@@ -30,12 +32,12 @@ public:
   [[nodiscard]]
   std::expected<GenericStream, sys::error_code> accept(Async) override;
 
-  ~TlsOuiServiceServer();
+  ~TlsOuiServiceServer() override;
 
 private:
   AsioExecutor _ex;
   BaseServicePtr _base;
-  asio::ssl::context &_ssl_context;
+  asio::ssl::context &_server_ssl_ctx;
   Cancel _cancel;
   asio::experimental::channel<void(sys::error_code, GenericStream)>
       _accept_queue;
@@ -45,9 +47,9 @@ class OUINET_COMMON_API TlsOuiServiceClient : public OuiServiceClient {
 public:
   using BaseServicePtr = std::unique_ptr<OuiServiceClient>;
 
-public:
-  TlsOuiServiceClient(BaseServicePtr base_, asio::ssl::context &context)
-      : _base(std::move(base_)), _ssl_context(context) {};
+  TlsOuiServiceClient(BaseServicePtr base_, ssl::SslContextVariant client_ssl_context)
+      : _base(std::move(base_)),
+      _client_ssl_context(std::move(client_ssl_context)) { }
 
   sys::error_code start(Async yield) override { return _base->start(yield); }
 
@@ -56,7 +58,7 @@ public:
 
 private:
   BaseServicePtr _base;
-  asio::ssl::context &_ssl_context;
+  ssl::SslContextVariant _client_ssl_context;
 };
 
 } // namespace ouiservice

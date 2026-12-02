@@ -1,6 +1,7 @@
 #pragma once
 
 #include "namespaces.h"
+#include "ssl/context.h"
 #include <boost/asio/compose.hpp>
 #include <boost/asio/ssl/stream_base.hpp>
 
@@ -18,10 +19,11 @@ template <class InnerStream> class SslStream {
 public:
   using executor_type = InnerStream::executor_type;
 
-  explicit SslStream(InnerStream inner, asio::ssl::context &ssl_context)
+  explicit SslStream(InnerStream inner, ssl::SslContextVariant ssl_context)
       : _executor(inner.get_executor()),
+        _ssl_context(std::move(ssl_context)),
         _shared(std::make_shared<asio::ssl::stream<InnerStream>>(
-            std::move(inner), ssl_context)) {}
+          std::move(inner), _ssl_context.get_ssl_context_ref())) {}
 
   SslStream(SslStream &&) = default;
 
@@ -100,8 +102,9 @@ public:
 
   ~SslStream() { close(); }
 
-public:
+private:
   executor_type _executor;
+  ssl::SslContextVariant _ssl_context;
   std::shared_ptr<asio::ssl::stream<InnerStream>> _shared;
 };
 

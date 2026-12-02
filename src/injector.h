@@ -15,6 +15,7 @@
 #include "util/executor.h"
 #include "util/promise.h"
 #include "util/trace.h"
+#include "ssl/util.h"
 
 namespace ouinet {
 
@@ -68,7 +69,7 @@ private:
   std::shared_ptr<dns::Resolver> _dns_resolver;
   Cancel _cancel;
   std::shared_ptr<bittorrent::DhtBase> _dht;
-  std::unique_ptr<asio::ssl::context> _ssl_context;
+  std::unique_ptr<asio::ssl::context> _server_ssl_context;
 
   // TODO: Move all of the above inside `_inner` to use the pimpl pattern.
   std::unique_ptr<Inner> _inner;
