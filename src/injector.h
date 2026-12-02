@@ -11,11 +11,11 @@
 #include "injector_config.h"
 #include "namespaces.h"
 #include "ouiservice/i2p/address.h"
+#include "ssl/util.h"
 #include "util.h"
 #include "util/executor.h"
 #include "util/promise.h"
 #include "util/trace.h"
-#include "ssl/util.h"
 
 namespace ouinet {
 
