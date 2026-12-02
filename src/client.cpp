@@ -482,8 +482,8 @@ private:
 
   [[nodiscard]]
   std::expected<GenericStream, sys::error_code>
-  connect_to_origin(const http::request_header<> &,
-                    ssl::SslContextVariant, Async);
+  connect_to_origin(const http::request_header<> &, ssl::SslContextVariant,
+                    Async);
 
   unique_ptr<OuiServiceClient> maybe_wrap_tls(unique_ptr<OuiServiceClient>);
 
@@ -745,9 +745,9 @@ private:
 
       auto metrics = client_state._metrics.new_origin_request();
 
-      return client_state.fetch_fresh_from_origin(rq,
-        ssl::SslContextVariant { client_state._config.origin_ssl_ctx() },
-        std::move(metrics), yield);
+      return client_state.fetch_fresh_from_origin(
+          rq, ssl::SslContextVariant{client_state._config.origin_ssl_ctx()},
+          std::move(metrics), yield);
     }
 
     SysResult<Session> public_injector(const CacheInjectRequest &rq,
@@ -767,8 +767,9 @@ private:
 
         util::remove_ouinet_fields_ref(rq);
 
-        session = client_state.fetch_fresh_through_connect_proxy(rq, cache_type,
-          ssl::SslContextVariant { client_state._config.origin_ssl_ctx() },
+        session = client_state.fetch_fresh_through_connect_proxy(
+            rq, cache_type,
+            ssl::SslContextVariant{client_state._config.origin_ssl_ctx()},
             std::move(metrics), yield.tag("connect"));
       } else {
         auto insecure_rq = InsecureRequest::from(cache_type, std::move(rq));
@@ -1035,8 +1036,7 @@ Client::State::fetch_through_external_proxy(asio::ip::tcp::endpoint proxy_ep,
 
 std::expected<GenericStream, sys::error_code>
 Client::State::connect_to_origin(const http::request_header<> &rq,
-                                 ssl::SslContextVariant tls_ctx,
-                                 Async yield) {
+                                 ssl::SslContextVariant tls_ctx, Async yield) {
   auto host_port = util::get_host_port(rq);
 
   if (!host_port) {
@@ -1145,8 +1145,7 @@ Client::State::fetch_fresh_from_front_end(const Request &rq, Async yield) {
 //------------------------------------------------------------------------------
 template <class Rq>
 std::expected<Session, sys::error_code>
-Client::State::fetch_fresh_from_origin(Rq rq,
-                                       ssl::SslContextVariant tls_ctx,
+Client::State::fetch_fresh_from_origin(Rq rq, ssl::SslContextVariant tls_ctx,
                                        std::optional<metrics::Request> metrics,
                                        Async yield) {
   Async timeout_yield = yield;
@@ -1223,8 +1222,7 @@ Client::State::fetch_fresh_from_origin(Rq rq,
 template <class Rq>
 std::expected<Session, sys::error_code>
 Client::State::fetch_fresh_through_connect_proxy(
-    const Rq &rq, InjectingCacheType cache_type,
-    ssl::SslContextVariant tls_ctx,
+    const Rq &rq, InjectingCacheType cache_type, ssl::SslContextVariant tls_ctx,
     std::optional<metrics::Request> metrics, Async yield) {
   // TODO: We're not re-using connections here. It's because the
   // ConnectionPool as it is right now can only work with http requests
@@ -1324,8 +1322,8 @@ Client::State::fetch_fresh_through_connect_proxy(
 
         std::expected<GenericStream, sys::error_code> con_e;
         if (url->scheme == "https") {
-          con_e = ssl::util::client_handshake(std::move(inj_con), std::move(tls_ctx),
-                                              url->host, yield);
+          con_e = ssl::util::client_handshake(
+              std::move(inj_con), std::move(tls_ctx), url->host, yield);
         } else {
           con_e = std::move(inj_con);
         }
@@ -1556,14 +1554,14 @@ void Client::State::send_metrics_record(std::string_view record_name,
   req.body().more = false;
   req.prepare_payload();
 
-  ssl::SslContextVariant tls_ctx { server_conf.cacert ?
-    ssl::SslContextVariant { std::ref(server_conf.cacert.value())} :
-    ssl::SslContextVariant { _config.origin_ssl_ctx() }
-  };
+  ssl::SslContextVariant tls_ctx{
+      server_conf.cacert
+          ? ssl::SslContextVariant{std::ref(server_conf.cacert.value())}
+          : ssl::SslContextVariant{_config.origin_ssl_ctx()}};
 
   // Try sending the record to the origin directly.
-  auto direct_session = fetch_fresh_from_origin(req,
-    std::move(tls_ctx), {}, yield);
+  auto direct_session =
+      fetch_fresh_from_origin(req, std::move(tls_ctx), {}, yield);
 
   // We're only interested in the header of the response. We use this to read
   // and ignore the rest of the response so the connection can potentially be
@@ -1753,11 +1751,10 @@ Client::State::ssl_mitm_handshake(GenericStream &&con, const Request &con_req,
     return std::unexpected(r.error());
   }
 
-  auto ssl_sock = SslStream<GenericStream>(std::move(con),
-    ssl::SslContextVariant { ssl::util::get_server_context(
-      *crt_chain, _ca_certificate->pem_private_key(),
-      _ca_certificate->pem_dh_param())
-    });
+  auto ssl_sock = SslStream<GenericStream>(
+      std::move(con), ssl::SslContextVariant{ssl::util::get_server_context(
+                          *crt_chain, _ca_certificate->pem_private_key(),
+                          _ca_certificate->pem_dh_param())});
 
   if (auto r = ssl_sock->async_handshake(asio::ssl::stream_base::server, yield);
       !r) {
@@ -1807,7 +1804,8 @@ Client::State::maybe_handle_websocket_upgrade(GenericStream &browser,
   // TODO: Reuse existing connections to origin and injectors.  Currently
   // this is hard because those are stored not as streams but as
   // ConnectionPool::Connection.
-  auto origin = connect_to_origin(rq, ssl::SslContextVariant { _config.origin_ssl_ctx() }, yield);
+  auto origin = connect_to_origin(
+      rq, ssl::SslContextVariant{_config.origin_ssl_ctx()}, yield);
 
   if (!origin)
     return std::unexpected(origin.error());
@@ -2548,12 +2546,11 @@ void Client::State::start_ouinet() {
                                   _ca_certificate->pem_certificate());
             }
 
-            auto ssl_sock =
-              SslStream<GenericStream>(std::move(c),
-                ssl::SslContextVariant { ssl::util::get_server_context(
-                *crt_chain, _ca_certificate->pem_private_key(),
-                _ca_certificate->pem_dh_param())
-              });
+            auto ssl_sock = SslStream<GenericStream>(
+                std::move(c),
+                ssl::SslContextVariant{ssl::util::get_server_context(
+                    *crt_chain, _ca_certificate->pem_private_key(),
+                    _ca_certificate->pem_dh_param())});
 
             const auto handshake_result =
                 ssl_sock->async_handshake(asio::ssl::stream_base::server, y);
@@ -2595,10 +2592,11 @@ void Client::State::start_ouinet() {
                                         _ca_certificate->pem_certificate());
               }
 
-              auto ssl_sock = SslStream<GenericStream>(std::move(c), ssl::SslContextVariant {
-                ssl::util::get_server_context(
-                  *crt_chain, _ca_certificate->pem_private_key(),
-                  _ca_certificate->pem_dh_param()) });
+              auto ssl_sock = SslStream<GenericStream>(
+                  std::move(c),
+                  ssl::SslContextVariant{ssl::util::get_server_context(
+                      *crt_chain, _ca_certificate->pem_private_key(),
+                      _ca_certificate->pem_dh_param())});
 
               const auto handshake_result = ssl_sock->async_handshake(
                   asio::ssl::stream_base::server, yield);
@@ -3072,8 +3070,8 @@ Client::State::maybe_wrap_tls(unique_ptr<OuiServiceClient> client) {
     return client;
   }
 
-  return make_unique<ouiservice::TlsOuiServiceClient>(std::move(client),
-                                                      ssl::SslContextVariant { inj_ctx });
+  return make_unique<ouiservice::TlsOuiServiceClient>(
+      std::move(client), ssl::SslContextVariant{inj_ctx});
 }
 
 void Client::State::setup_injectors() {
