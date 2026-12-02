@@ -145,7 +145,8 @@ private:
 
   std::string _tls_ca_cert_store_dir;
   std::vector<std::string> _tls_ca_cert_store_files;
-  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx = std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client );
+  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx =
+      std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client);
 
   boost::optional<asio::ip::tcp::endpoint> _tcp_endpoint;
   boost::optional<asio::ip::tcp::endpoint> _tcp_tls_endpoint;
