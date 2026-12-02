@@ -27,7 +27,8 @@ sys::error_code TlsOuiServiceServer::start_listen(Async yield) /* override */
         continue;
       }
 
-      SslStream<GenericStream> tls_con{std::move(*base_con), ssl::SslContextVariant(_server_ssl_ctx)};
+      SslStream<GenericStream> tls_con{std::move(*base_con),
+                                       ssl::SslContextVariant(_server_ssl_ctx)};
 
       // Spawn a new coroutine to avoid blocking accept of the next
       // socket.
@@ -86,8 +87,8 @@ TlsOuiServiceClient::connect(Async yield) {
   // This also gets a configured shutter.
   // The certificate host name is not checked since
   // it may be missing (e.g. IP address) or meaningless (e.g. I2P identifier).
-  return ssl::util::client_handshake(std::move(*connection), _client_ssl_context, "",
-                                     yield);
+  return ssl::util::client_handshake(std::move(*connection),
+                                     _client_ssl_context, "", yield);
 }
 
 } // namespace ouiservice

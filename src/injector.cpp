@@ -370,7 +370,8 @@ class InjectorCacheControl {
         return std::unexpected(socket.error());
 
       if (url->scheme == "https") {
-        auto c = ssl::util::client_handshake(std::move(*socket), ssl::SslContextVariant{ssl_ctx},
+        auto c = ssl::util::client_handshake(std::move(*socket),
+                                             ssl::SslContextVariant{ssl_ctx},
                                              url->host, yield);
 
         if (!c)
@@ -387,11 +388,12 @@ class InjectorCacheControl {
 public:
   // TODO: Replace this with cancellation support in which fetch_ operations
   // get a signal parameter
-  InjectorCacheControl(AsioExecutor executor, std::shared_ptr<asio::ssl::context> ssl_ctx,
+  InjectorCacheControl(AsioExecutor executor,
+                       std::shared_ptr<asio::ssl::context> ssl_ctx,
                        OriginPools &origin_pools, const InjectorConfig &config,
                        uuid_generator &genuuid)
-      : executor(std::move(executor)), ssl_ctx(std::move(ssl_ctx)), config(config),
-        genuuid(genuuid), origin_pools(origin_pools) {}
+      : executor(std::move(executor)), ssl_ctx(std::move(ssl_ctx)),
+        config(config), genuuid(genuuid), origin_pools(origin_pools) {}
 
 private:
   std::expected<void, sys::error_code>
