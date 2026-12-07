@@ -19,9 +19,12 @@
 //
 //     https://stackoverflow.com/questions/39772878/reliable-way-to-get-root-ca-certificates-on-windows
 //
-static void add_windows_root_certs(boost::asio::ssl::context &ctx) {
+static void add_windows_root_certs(boost::asio::ssl::context &ctx,
+                                   sys::error_code &ec) {
   HCERTSTORE hStore = CertOpenSystemStore(0, "ROOT");
   if (hStore == NULL) {
+    const DWORD err = GetLastError();
+    ec = sys::error_code(static_cast<int>(err), sys::system_category());
     return;
   }
 
@@ -51,9 +54,23 @@ void load_tls_ca_certificates(asio::ssl::context &ctx) {
   ctx.add_certificate_authority(asio::const_buffer(
       hardcoded_ca_certificates.data(), hardcoded_ca_certificates.size()));
 #elif _WIN32
-  add_windows_root_certs(ctx);
+  sys::error_code ec;
+  add_windows_root_certs(ctx, ec);
 #else
   ctx.set_default_verify_paths();
+#endif
+}
+
+void load_system_tls_ca_certificates(asio::ssl::context &ctx, sys::error_code &ec) {
+#ifdef OUINET_HAS_HARDCODED_CA_CERTS
+  ctx.add_certificate_authority(
+      asio::const_buffer(hardcoded_ca_certificates.data(),
+                         hardcoded_ca_certificates.size()),
+      ec);
+#elif _WIN32
+  add_windows_root_certs(ctx, ec);
+#else
+  ctx.set_default_verify_paths(ec);
 #endif
 }
 

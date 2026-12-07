@@ -115,6 +115,8 @@ get_server_context(const std::string &cert_chain,
 }
 
 OUINET_COMMON_API void load_tls_ca_certificates(asio::ssl::context &ctx);
+OUINET_COMMON_API void load_system_tls_ca_certificates(asio::ssl::context &ctx,
+                                                       sys::error_code &ec);
 OUINET_COMMON_API void load_tls_ca_certificates(asio::ssl::context &ctx,
                                                 const std::string &path_str);
 

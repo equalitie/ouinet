@@ -139,7 +139,7 @@ BOOST_AUTO_TEST_CASE(test_client_fetch_from_origin) {
                          // Bind to random ports to avoid clashes
                          "--listen-on-tcp=127.0.0.1:0"s,
                          "--front-end-ep=127.0.0.1:0"s,
-                         "--tls-ca-cert-store-file="s +
+                         "--origin-ca-cert-store-path="s +
                              server.certificate_path().string(),
                          "--bt-bootstrap-no-default",
                          "--trace-root=client",
@@ -183,7 +183,7 @@ BOOST_AUTO_TEST_CASE(test_client_fetch_error_from_origin) {
                          // Bind to random ports to avoid clashes
                          "--listen-on-tcp=127.0.0.1:0"s,
                          "--front-end-ep=127.0.0.1:0"s,
-                         "--tls-ca-cert-store-file="s +
+                         "--origin-ca-cert-store-path="s +
                              server.certificate_path().string(),
                          "--bt-bootstrap-no-default",
                          "--trace-root=client",
@@ -230,7 +230,7 @@ BOOST_DATA_TEST_CASE(test_client_fetch_from_injector,
             injector_credentials,
             "--listen-on-" + proto +
                 "=0.0.0.0:7070"s, // TODO: bind to random port
-            "--tls-ca-cert-store-file="s + server.certificate_path().string(),
+            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
             "--trace-root=injector"s,
             "--allow-private-targets"s,
         }),
@@ -316,7 +316,7 @@ BOOST_DATA_TEST_CASE(test_client_fetch_error_from_dcache,
             injector_credentials,
             "--listen-on-" + proto +
                 "=0.0.0.0:7070"s, // TODO: bind to random port
-            "--tls-ca-cert-store-file="s + server.certificate_path().string(),
+            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
             "--trace-root=injector"s,
             "--allow-private-targets"s,
         }),
@@ -425,7 +425,7 @@ BOOST_DATA_TEST_CASE(test_storing_into_and_fetching_from_the_cache,
             root.make_subdir("injector").string(),
             "--credentials"s,
             injector_credentials,
-            "--tls-ca-cert-store-file="s + server.certificate_path().string(),
+            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
             "--allow-private-targets",
             "--bt-bootstrap-no-default",
             "--bt-bootstrap-extra",
@@ -572,7 +572,7 @@ BOOST_AUTO_TEST_CASE(test_direct_to_injector_connect_proxy) {
           // TODO: Listen on a random port
           "--listen-on-tcp"s,
           util::str(injector_ep),
-          "--tls-ca-cert-store-file="s + server.certificate_path().string(),
+          "--origin-ca-cert-store-path="s + server.certificate_path().string(),
           "--allow-private-targets",
           "--bt-bootstrap-no-default",
           "--trace-root=injector",
@@ -672,7 +672,7 @@ BOOST_DATA_TEST_CASE(test_fetching_private_route_many_times,
              "--disable-origin-access"s,
              // Bind to random ports to avoid clashes
              "--listen-on-tcp=127.0.0.1:0"s, "--front-end-ep=127.0.0.1:0"s,
-             "--tls-ca-cert-store-file="s + server.certificate_path().string(),
+             "--origin-ca-cert-store-path="s + server.certificate_path().string(),
              "--allow-private-targets", "--bt-bootstrap-no-default",
              "--bt-bootstrap-extra", util::str(dht_endpoint),
              "--bt-allow-martians", "--trace-root=client"}),

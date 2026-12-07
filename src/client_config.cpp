@@ -9,6 +9,7 @@
 #include "ssl/util.h"
 #include "util/bytes.h"
 #include "util/debug.h"
+#include "util/file_io.h"
 #include "util/overloaded.h"
 #include "util/str.h"
 #include <boost/optional/optional_io.hpp>
@@ -118,11 +119,13 @@ boost::program_options::options_description ClientConfig::description_full() {
       "frontend-credentials", po::value<string>(),
       "<username>:<password> authentication pair for frontend's www-auth."
       "Environment variable FRONTEND_CREDENTIALS overrides this arguments")(
-      "tls-ca-cert-store-dir", po::value<string>(&_tls_ca_cert_store_dir),
-      "Path to the CA certificate store directory")(
-      "tls-ca-cert-store-file",
-      po::value<vector<string>>(&_tls_ca_cert_store_files),
-      "Add CA certificate store file")(
+      "origin-ca-cert-store-path",
+      po::value<string>(&_origin_ca_cert_store_path),
+      "Path to the CA certificate store directory or file, used in origin tls "
+      "connections. Unset to use system CA certificate store.")(
+      "origin-ca-cert-store-auto-update",
+      po::bool_switch(&_origin_ca_cert_store_auto_update)->default_value(false),
+      "Auto update origin CA certificate store")(
       "tls-ca-cert-cn", po::value<string>(&_tls_ca_cert_cn),
       "Common Name (CN) to use for the generated root CA certificate. "
       "Only applied when the CA certificate is first generated; "
@@ -814,7 +817,77 @@ ClientConfig::ClientConfig(int argc, const char *argv[]) {
     _allow_private_targets = true;
   }
 
-  reload_origin_ssl_ctx();
+  {
+    _origin_ssl_ctx =
+        std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client);
+    // Logic paths of CA cert store loading and reloading are different
+    // in a way that an error in loading stage will block origin access,
+    // where an error in reloading stage will revert the reload operation.
+    if (_origin_ca_cert_store_path.empty() &&
+        _origin_ca_cert_store_auto_update) {
+      LOG_WARN(
+          "--origin-ca-cert-store-auto-update requires "
+          "--origin-ca-cert-store-path. Disabling ca cert store auto update");
+      _origin_ca_cert_store_auto_update = false;
+    }
+    sys::error_code ec;
+    if (_origin_ca_cert_store_path.empty()) {
+      LOG_INFO("--origin-ca-cert-store-path is unset. Using system CA "
+               "certificate store.");
+      ssl::util::load_system_tls_ca_certificates(*_origin_ssl_ctx, ec);
+    } else if (const fs::path path{_origin_ca_cert_store_path};
+               !fs::exists(path)) {
+      _block_origin_access_due_to_missing_certs = true;
+      LOG_ERROR(
+          "--origin-ca-cert-store-path not found. Origin access blocked. ",
+          _origin_ca_cert_store_path);
+    } else {
+      const auto add_ca_file = [](asio::ssl::context &context,
+                                  const fs::path &file) -> sys::error_code {
+        boost::nowide::ifstream input(file, std::ios::binary);
+        if (!input)
+          return sys::errc::make_error_code(sys::errc::io_error);
+
+        std::ostringstream ss;
+        ss << input.rdbuf();
+
+        sys::error_code ec;
+        context.add_certificate_authority(asio::buffer(ss.str()), ec);
+        return ec;
+      };
+
+      if (fs::is_directory(path)) {
+        bool at_least_one_was_loaded = false;
+        for (const auto &entry : fs::recursive_directory_iterator(path)) {
+          if (!entry.is_regular_file())
+            continue;
+          if (const auto ec_ = add_ca_file(*_origin_ssl_ctx, path)) {
+            LOG_ERROR("Failed to load CA certificate ", path, " : ", ec_);
+          } else {
+            at_least_one_was_loaded = true;
+          }
+        }
+        if (!at_least_one_was_loaded) {
+          _block_origin_access_due_to_missing_certs = true;
+          LOG_ERROR("Origin requests blocked because no CA certificates were "
+                    "loaded.");
+        }
+      } else {
+        ec = add_ca_file(*_origin_ssl_ctx, path);
+      }
+    }
+    if (ec) {
+      _block_origin_access_due_to_missing_certs = true;
+      LOG_ERROR(
+          "Failed to load origin ca cert store. Origin requests blocked : ",
+          ec);
+    }
+    if (_block_origin_access_due_to_missing_certs &&
+        _origin_ca_cert_store_auto_update) {
+      LOG_INFO("--origin-ca-cert-store-auto-update is enabled. Successful "
+               "cacert update will unblock origin requests.");
+    }
+  }
 
   _metrics = MetricsConfig::parse(vm);
 
@@ -823,24 +896,55 @@ ClientConfig::ClientConfig(int argc, const char *argv[]) {
   save_persistent(); // only if no errors happened
 }
 
-void ClientConfig::reload_origin_ssl_ctx() {
-  auto origin_ssl_ctx =
-      std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client);
-
-  origin_ssl_ctx->set_verify_mode(asio::ssl::verify_peer);
-  if (_tls_ca_cert_store_dir.empty())
-    LOG_INFO("--tls-ca-cert-store-dir unset. Will be using CA certificates "
-             "provided by the system");
-  ssl::util::load_tls_ca_certificates(*origin_ssl_ctx, _tls_ca_cert_store_dir);
-  for (auto &verify_file : _tls_ca_cert_store_files) {
-    sys::error_code ec;
-    origin_ssl_ctx->load_verify_file(verify_file, ec);
-    if (ec)
-      throw error("Failed to load origin CA certificate from \"", verify_file,
-                  "\"");
+void ClientConfig::reload_origin_ssl_ctx(
+    asio::ssl::context &&new_ctx, const std::string_view updated_filename,
+    Async &yield) {
+  constexpr size_t cacert_file_size_limit = 1024 * 1024 * 4;
+  if (_origin_ca_cert_store_path.empty()) {
+    throw std::logic_error(
+        "reload_origin_ssl_ctx() called without --origin-ca-cert-store-path");
   }
+  if (const fs::path path{_origin_ca_cert_store_path}; fs::is_directory(path)) {
+    const auto add_ca_file = [&yield](asio::ssl::context &context,
+                                      const fs::path &file) -> sys::error_code {
+      auto handle = util::file_io::open_readonly(yield.get_executor(), file);
+      if (!handle)
+        return handle.error();
+      const auto file_size = util::file_io::file_size(*handle);
+      if (!file_size)
+        return file_size.error();
+      if (*file_size > cacert_file_size_limit)
+        return sys::errc::make_error_code(sys::errc::file_too_large);
+      std::string cert_data(*file_size, '\0');
 
-  _origin_ssl_ctx = std::move(origin_ssl_ctx);
+      const auto read_result =
+          util::file_io::read(*handle, asio::buffer(cert_data), yield);
+      if (!read_result)
+        return read_result.error();
+
+      sys::error_code ec;
+      context.add_certificate_authority(
+          asio::const_buffer{cert_data.data(), cert_data.size()}, ec);
+      return ec;
+    };
+
+    const fs::path updated_file = path / fs::path(updated_filename);
+    for (const auto &entry : fs::recursive_directory_iterator(path)) {
+      if (!entry.is_regular_file())
+        continue;
+      if (entry.path() == updated_file)
+        continue;
+
+      if (sys::error_code ec = add_ca_file(new_ctx, entry.path()))
+        LOG_ERROR(yield, " Failed to load CA certificate ", entry.path(), " : ",
+                  ec);
+    }
+    if (_block_origin_access_due_to_missing_certs) {
+      _block_origin_access_due_to_missing_certs = false;
+      LOG_ERROR(yield, " Origin requests unblocked.");
+    }
+  }
+  _origin_ssl_ctx = std::make_shared<asio::ssl::context>(std::move(new_ctx));
 }
 
 std::vector<std::vector<MetricsServerConfig *>>

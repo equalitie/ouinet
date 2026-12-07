@@ -147,7 +147,14 @@ public:
   std::shared_ptr<asio::ssl::context> origin_ssl_ctx() const {
     return _origin_ssl_ctx;
   }
-  void reload_origin_ssl_ctx();
+  // reload_origin_ssl_ctx expects new_ctx to already have data from
+  // updated_filename. If _origin_ca_cert_store_path is a directory, all other
+  // files there will be loaded by reload_origin_ssl_ctx.
+  // This expectation is here because ca-updater already loads the newly
+  // downloaded file to verify if the downloaded data actually loads.
+  // Since it's already loaded, there's no need to waste it.
+  void reload_origin_ssl_ctx(asio::ssl::context &&new_ctx,
+    std::string_view updated_filename, Async &yield);
 
   size_t i2p_hops_per_tunnel() const { return _i2p_hops_per_tunnel; }
 
@@ -329,6 +336,10 @@ public:
   void is_origin_access_enabled(bool v) {
     CHANGE_AND_SAVE(_disable_origin_access, !v);
   }
+  // Could be blocked due to missing certs
+  bool is_origin_access_usable() const noexcept {
+    return !_disable_origin_access && !_block_origin_access_due_to_missing_certs;
+  }
 
   bool is_proxy_access_enabled() const { return !_disable_proxy_access; }
   void is_proxy_access_enabled(bool v) {
@@ -355,8 +366,11 @@ public:
 
   const Trace &trace_root() const { return _trace_root; }
 
-  std::string_view tls_ca_cert_store_dir() const {
-    return _tls_ca_cert_store_dir;
+  std::string_view origin_ca_cert_store_path() const {
+    return _origin_ca_cert_store_path;
+  }
+  bool is_origin_ca_cert_store_auto_update_enabled() const {
+    return _origin_ca_cert_store_auto_update;
   }
 
 #undef CHANGE_AND_SAVE_OPS
@@ -381,16 +395,16 @@ private:
   InjectorEndpoints _injector_endpoints;
   std::string _tls_injector_cert_path;
 
-  std::string _tls_ca_cert_store_dir;
-  std::vector<std::string> _tls_ca_cert_store_files;
-  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx =
-      std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client);
+  std::string _origin_ca_cert_store_path;
+  bool _origin_ca_cert_store_auto_update;
+  std::shared_ptr<asio::ssl::context> _origin_ssl_ctx;
   std::string _tls_ca_cert_cn = "Your own local Ouinet client";
 
   ExtraBtBsServers _bt_bootstrap_extras;
   bool _bt_bootstrap_no_default = false;
   bool _bt_allow_martians = false;
   bool _disable_origin_access = false;
+  bool _block_origin_access_due_to_missing_certs = false;
   bool _disable_proxy_access = false;
   bool _disable_injector_access = false;
   asio::ip::tcp::endpoint _front_end_endpoint;

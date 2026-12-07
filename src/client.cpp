@@ -37,6 +37,7 @@
 #include "session.h"
 #include "split_string.h"
 #include "ssl/ca_certificate.h"
+#include "ssl/ca_updater.h"
 #include "ssl/dummy_certificate.h"
 #include "ssl/util.h"
 #include "swarm_calculator.h"
@@ -811,6 +812,167 @@ private:
     Routes(State &client_state) : client_state(client_state) {}
     State &client_state;
   };
+
+  std::expected<std::string, sys::error_code>
+  download(const std::string_view url, Async yield,
+           const std::size_t max_file_size = 0,
+           const unsigned max_redirects = 0) {
+    const auto url_parsed = boost::urls::parse_uri(url);
+    if (!url_parsed) {
+      LOG_ERROR(yield, " Failed to parse URL: ", url_parsed.error());
+      return std::unexpected{url_parsed.error()};
+    }
+    boost::urls::url current_url{*url_parsed};
+    current_url.remove_fragment();
+
+    Routes routes(*this);
+    Dispatcher dispatcher(yield.get_executor(), routes);
+
+    unsigned redirects_followed = 0;
+    for (;;) {
+      const auto scheme_id = current_url.scheme_id();
+      if (scheme_id == boost::urls::scheme::http) {
+        current_url.set_scheme("http");
+      } else if (scheme_id == boost::urls::scheme::https) {
+        current_url.set_scheme("https");
+      } else {
+        LOG_ERROR(yield, " Unsupported URL scheme: ", current_url.scheme());
+        return std::unexpected{ asio::error::operation_not_supported};
+      }
+      if (!current_url.has_authority() || current_url.encoded_host().empty()) {
+        LOG_ERROR(yield, " URL has no host");
+        return std::unexpected{asio::error::invalid_argument};
+      }
+
+      Request request{http::verb::get, current_url.buffer(), 11};
+      const auto host_and_port = current_url.encoded_host_and_port();
+      request.set(http::field::host, host_and_port);
+
+      const auto route = Route::choose(request, this->_config);
+      if (!route) {
+        LOG_ERROR(yield, " Failed to choose route");
+        return std::unexpected{
+            sys::errc::make_error_code(sys::errc::network_unreachable)};
+      }
+
+      if (std::holds_alternative<Route::FrontEnd>(route->value)) {
+        LOG_ERROR(yield, " downloads through the front end are not supported");
+        return std::unexpected{asio::error::operation_not_supported};
+      }
+
+      auto response = dispatcher.dispatch(request, *route, yield);
+      if (!response) {
+        LOG_ERROR(yield, " Failed to dispatch request: ", response.error());
+        return std::unexpected{response.error()};
+      }
+      const auto &header = response->header();
+      const auto http_code = header.result_int();
+
+      const bool is_redirect = http_code == 301 || http_code == 302 ||
+                               http_code == 303 || http_code == 307 ||
+                               http_code == 308;
+
+      if (is_redirect) {
+        const auto location_it = header.find(http::field::location);
+        if (location_it == header.end() || location_it->value().empty()) {
+          LOG_ERROR(yield, " Redirect response has no Location header; HTTP: ",
+                    http_code);
+          return std::unexpected{
+              sys::errc::make_error_code(sys::errc::protocol_error)};
+        }
+
+        if (redirects_followed >= max_redirects) {
+          LOG_ERROR(yield, " Too many redirects; limit: ", max_redirects);
+          return std::unexpected{
+              sys::errc::make_error_code(sys::errc::too_many_links)};
+        }
+
+        const auto location_parsed =
+            boost::urls::parse_uri_reference(location_it->value());
+        if (!location_parsed) {
+          LOG_ERROR(yield, " Failed to parse redirect Location: ",
+                    location_parsed.error());
+          return std::unexpected{location_parsed.error()};
+        }
+
+        // boost::urls::resolve is needed to handle all forms of URLs:
+        // absolute and relative values
+        // for example "Location: ?hello=world"
+        boost::urls::url next_url;
+        const auto resolved =
+            boost::urls::resolve(current_url, *location_parsed, next_url);
+        if (!resolved) {
+          LOG_ERROR(yield,
+                    " Failed to resolve redirect URL: ", resolved.error());
+          return std::unexpected{resolved.error()};
+        }
+
+        next_url.remove_fragment();
+        current_url = std::move(next_url);
+        ++redirects_followed;
+
+        LOG_DEBUG(yield, " Following HTTP ", http_code, " redirect (",
+                  redirects_followed, "/", max_redirects, ")");
+        continue;
+      }
+
+      if (http_code / 100 != 2) {
+        LOG_ERROR(yield, " Download failed. HTTP response: ", http_code);
+        return std::unexpected{
+            sys::errc::make_error_code(sys::errc::network_unreachable)};
+      }
+
+      return std::visit(
+          overloaded{
+              [](Dispatcher::Response::FrontEnd &)
+                  -> std::expected<std::string, sys::error_code> {
+                return std::unexpected{asio::error::operation_not_supported};
+              },
+              [&](auto &alternative)
+                  -> std::expected<std::string, sys::error_code> {
+                std::string body;
+                const auto append_bytes = [&](const auto &bytes) -> bool {
+                  if (max_file_size > 0) {
+                    if (bytes->size() > max_file_size ||
+                        body.size() > max_file_size - bytes->size()) {
+                      LOG_ERROR(yield, "Response body exceeds maximum size of ",
+                                max_file_size, " bytes");
+                      return false;
+                    }
+                  }
+                  if (!bytes->empty()) {
+                    body.append(reinterpret_cast<const char *>(bytes->data()),
+                                bytes->size());
+                  }
+                  return true;
+                };
+
+                for (;;) {
+                  auto part = alternative.session.async_read_part(yield);
+                  if (!part.has_value())
+                    return std::unexpected{part.error()};
+
+                  if (auto &optional_part = *part; optional_part.has_value()) {
+                    if (optional_part->is_body()) {
+                      if (!append_bytes(optional_part->as_body())) {
+                        return std::unexpected{sys::errc::make_error_code(
+                            sys::errc::file_too_large)};
+                      }
+                    } else if (optional_part->is_chunk_body()) {
+                      if (!append_bytes(optional_part->as_chunk_body())) {
+                        return std::unexpected{sys::errc::make_error_code(
+                            sys::errc::file_too_large)};
+                      }
+                    }
+                  } else {
+                    break;
+                  }
+                }
+                return body;
+              }},
+          response.value().value);
+    }
+  }
 };
 
 //------------------------------------------------------------------------------
@@ -2670,392 +2832,46 @@ void Client::State::start_ouinet() {
 
   get_or_create_i2p_service();
 
-  // @TODO:
-  constexpr bool ca_auto_updater = true;
-  if (ca_auto_updater) {
+  if (_config.is_origin_ca_cert_store_auto_update_enabled()) {
     spawn_detached(
         _ctx.get_executor(), _shutdown_signal, _trace.tag("ca-updater"),
         [this](Async yield) {
-          constexpr auto cacert_filename = "cacert.pem"sv;
-          constexpr auto cacert_tmp_filename = "cacert.pem.tmp"sv;
-          constexpr auto cacert_checksum_filename = "cacert.pem.sha256"sv;
-          constexpr auto cacert_checksum_file_size_limit = 128;
-          constexpr auto cacert_file_size_limit = 4 * 1024 * 1024;
+          class ClientCAUpdate : public ssl::ca_updater::CACertUpdater {
+          private:
+            ClientConfig &_config;
+            Client::State &_state;
+            Async &_yield;
 
-          constexpr auto retry_after = 6h;
-          constexpr auto retry_after_initial_error = 5s;
-          constexpr auto retry_after_error_max_sleep = 1h;
+          protected:
+            bool was_stopped() override { return _state.was_stopped(); }
 
-          const auto tls_ca_cert_store_dir = _config.tls_ca_cert_store_dir();
-          if (tls_ca_cert_store_dir.empty()) {
-            LOG_ERROR(yield, " Updater disabled because current configuration "
-                             "uses system provided certificates");
-            return;
-          }
-          fs::path cacert_path{tls_ca_cert_store_dir};
-          if (!fs::exists(cacert_path)) {
-            LOG_ERROR(
-                yield,
-                " Updater disabled because current cacert cannot be found");
-            return;
-          }
-          if (fs::is_directory(cacert_path)) {
-            cacert_path /= cacert_filename;
-          }
-          fs::path cacert_path_tmp =
-              cacert_path.parent_path() / cacert_tmp_filename;
-
-          Routes routes(*this);
-          Dispatcher dispatcher(yield.get_executor(), routes);
-
-          const auto download_file =
-              [&yield, this, &dispatcher](const std::string_view url,
-                                          const std::string_view name,
-                                          const std::size_t max_file_size)
-              -> std::optional<std::string> {
-            const auto url_parsed = boost::urls::parse_uri(url);
-            if (!url_parsed) {
-              LOG_ERROR(yield, " Failed to parse url for ", name);
-              return {};
+            std::expected<std::string, sys::error_code>
+            download(const std::string_view url,
+                     const std::size_t max_file_size,
+                     const unsigned max_redirects) override {
+              return _state.download(url, _yield, max_file_size, max_redirects);
             }
 
-            // @TODO: follow redirects in case there's changes to CDN
-            Request request{http::verb::get, url_parsed.value(), 11};
-            request.set(http::field::host, url_parsed->host());
-            const auto route = Route::choose(request, this->_config);
-            if (!route) {
-              LOG_WARN(yield, " Failed to choose route for ", name);
-              return {};
-            }
-            auto response = dispatcher.dispatch(request, *route, yield);
-            if (!response) {
-              LOG_WARN(yield, " Failed to receive response for ", name);
-              return {};
-            }
-            if (response->header().result() != http::status::ok) {
-              LOG_WARN(yield, " Failed to download ", name, ": HTTP ",
-                       response->header().result_int());
-              return {};
+            void on_update(asio::ssl::context &&new_ctx,
+                           const std::string_view cacert_filename) override {
+              _config.reload_origin_ssl_ctx(std::move(new_ctx), cacert_filename,
+                                            _yield);
             }
 
-            auto response_str = std::visit(
-                [&](auto &alternative) -> std::optional<std::string> {
-                  using Alternative = std::decay_t<decltype(alternative)>;
-                  if constexpr (std::is_same_v<
-                                    Alternative,
-                                    Dispatcher::Response::FrontEnd>) {
-                    LOG_ERROR(" Unexpected code path when fetching ", name);
-                    return {};
-                  } else {
-                    std::string body;
-                    const auto append_bytes = [&](const auto &bytes) -> bool {
-                      if (bytes->size() > max_file_size ||
-                          body.size() > max_file_size - bytes->size()) {
-                        LOG_ERROR(yield, "Response body for ", name,
-                                  " exceeds maximum size of ", max_file_size,
-                                  " bytes");
-                        return false;
-                      }
-                      if (!bytes->empty()) {
-                        body.append(
-                            reinterpret_cast<const char *>(bytes->data()),
-                            bytes->size());
-                      }
-                      return true;
-                    };
-
-                    for (;;) {
-                      auto part = alternative.session.async_read_part(yield);
-                      if (!part.has_value()) {
-                        LOG_ERROR(" Error when downloading ", name, ": ",
-                                  part.error());
-                        return {};
-                      }
-                      if (auto &optional_part = *part;
-                          optional_part.has_value()) {
-                        if (optional_part->is_body()) {
-                          if (!append_bytes(optional_part->as_body())) {
-                            return {};
-                          }
-                        } else if (optional_part->is_chunk_body()) {
-                          if (!append_bytes(optional_part->as_chunk_body())) {
-                            return {};
-                          }
-                        }
-                      } else {
-                        break;
-                      }
-                    }
-                    return body;
-                  }
-                },
-                response.value().value);
-
-            if (!response_str) {
-              LOG_WARN(yield, " Failed to read response body for ", name);
-              return {};
-            }
-            return response_str;
+          public:
+            ClientCAUpdate(const std::string_view origin_ca_cert_store_path,
+                           ClientConfig &config, Client::State &state,
+                           Async &yield)
+                : CACertUpdater(origin_ca_cert_store_path, yield),
+                  _config(config), _state(state), _yield(yield) {}
           };
 
-          struct CACERT_Timestamp {
-            std::string timezone;
-            std::chrono::local_seconds timestamp;
-          };
-          const auto parse_cacert_timestamp =
-              [&yield](const std::string_view cacert_data)
-              -> std::optional<CACERT_Timestamp> {
-            // clang-format off
-            // NOLINTNEXTLINE
-            // cacert.pem contains a line of this format: ## Certificate data from Mozilla as of: Thu Nov  5 04:12:01 2026 GMT
-            // clang-format on
-            constexpr auto prefix = "## Certificate data from Mozilla as of:"sv;
+          Client::State &client_state = *this;
+          ClientCAUpdate updater{
+              client_state._config.origin_ca_cert_store_path(),
+              client_state._config, client_state, yield};
 
-            const auto prefix_pos = cacert_data.find(prefix);
-            if (prefix_pos == std::string::npos)
-              return {};
-            const auto timestamp_begin = prefix_pos + prefix.length();
-            const auto timestamp_end =
-                cacert_data.find_first_of("\r\n", timestamp_begin);
-            if (timestamp_end == std::string::npos)
-              return {};
-
-            auto timestamp_str = cacert_data.substr(
-                timestamp_begin, timestamp_end - timestamp_begin);
-            while (timestamp_str.starts_with(' '))
-              timestamp_str.remove_prefix(1);
-            while (timestamp_str.ends_with(' '))
-              timestamp_str.remove_suffix(1);
-            if (timestamp_str.empty())
-              return {};
-
-            std::istringstream input{std::string{timestamp_str}};
-            input.imbue(std::locale::classic());
-
-            CACERT_Timestamp result;
-            if (std::chrono::from_stream(input, "%a %b %e %T %Y",
-                                         result.timestamp)
-                    .fail()) {
-              LOG_ERROR(yield, " Failed to parse cacert timestamp. Input: ",
-                        timestamp_str);
-              return {};
-            }
-            if (!(input >> result.timezone)) {
-              LOG_WARN(yield,
-                       " Failed to parse cacert timestamp timezone. Input: ",
-                       timestamp_str);
-              result.timezone = "";
-            }
-            return result;
-          };
-
-          bool success = false;
-          bool first_run = true;
-          auto current_timeout_after_error = retry_after_initial_error;
-
-          util::SHA256::digest_type hash_of_currently_loaded_cacert;
-          std::optional<CACERT_Timestamp> timestamp_of_currently_loaded_cacert;
-          if (auto handle = util::file_io::open_readonly(yield.get_executor(),
-                                                         cacert_path);
-              handle.has_value()) {
-            if (const auto file_size = util::file_io::file_size(handle.value());
-                file_size.has_value()) {
-              if (file_size.value() <= cacert_file_size_limit) {
-                std::string read_buffer;
-                read_buffer.resize(file_size.value(), '\0');
-                if (const auto cacert_data = util::file_io::read(
-                        *handle, asio::buffer(read_buffer), yield);
-                    cacert_data.has_value()) {
-                  hash_of_currently_loaded_cacert =
-                      util::sha256_digest(read_buffer);
-                  timestamp_of_currently_loaded_cacert =
-                      parse_cacert_timestamp(read_buffer);
-                } else {
-                  LOG_WARN(yield, " Failed to read cacert file: ",
-                           cacert_data.error());
-                }
-              } else {
-                LOG_WARN(yield, " local cacert.pem file size is too big: ",
-                         file_size.value(),
-                         " b, limit is: ", cacert_file_size_limit, " b");
-              }
-            } else {
-              LOG_WARN(yield,
-                       " Failed to read cacert file size: ", file_size.error());
-            }
-          }
-
-          while (!was_stopped()) {
-            if (!first_run) {
-              // async_sleep here instead of deep inside while
-              // while(!was_stopped()) {} because here we did not store a lot of
-              // things in memory.
-              if (success) {
-                success = false;
-                current_timeout_after_error = retry_after_initial_error;
-                async_sleep(retry_after, yield);
-              } else {
-                async_sleep(current_timeout_after_error, yield);
-                current_timeout_after_error *= 2;
-                if (current_timeout_after_error > retry_after_error_max_sleep) {
-                  current_timeout_after_error = retry_after_error_max_sleep;
-                }
-              }
-              if (was_stopped()) {
-                break;
-              }
-            }
-            first_run = false;
-
-            const auto downloaded_checksum_file = download_file(
-                "https://curl.se/ca/cacert.pem.sha256"sv,
-                cacert_checksum_filename, cacert_checksum_file_size_limit);
-            if (!downloaded_checksum_file) {
-              continue;
-            }
-            // format: checksum, 2 spaces, filename, \n newline
-            const auto parse_checksum_file =
-                [&](std::string_view checksum_file_data)
-                -> std::optional<util::SHA256::digest_type> {
-              while (!checksum_file_data.empty() &&
-                     std::isspace((unsigned char)checksum_file_data.front())) {
-                checksum_file_data.remove_prefix(1);
-              }
-              while (!checksum_file_data.empty()) {
-                // Get line
-                const auto newline_pos =
-                    checksum_file_data.find_first_of("\n\r"sv);
-                const std::string_view line =
-                    newline_pos == std::string_view::npos
-                        ? checksum_file_data
-                        : checksum_file_data.substr(0, newline_pos);
-                checksum_file_data.remove_prefix(line.length());
-                while (
-                    !checksum_file_data.empty() &&
-                    std::isspace((unsigned char)checksum_file_data.front())) {
-                  checksum_file_data.remove_prefix(1);
-                }
-                // Get hash and filename
-                const auto separator_pos = line.find("  "sv);
-                const bool separator_found =
-                    separator_pos != std::string_view::npos &&
-                    separator_pos != 0;
-                const bool only_one_separator_found =
-                    line.find(' ', separator_pos + 2) == std::string_view::npos;
-                if (!separator_found || !only_one_separator_found) {
-                  LOG_WARN(yield,
-                           " Skipping malformed line from hash check:", line);
-                  continue;
-                }
-                const std::string_view found_filename =
-                    line.substr(separator_pos + 2);
-                if (found_filename == cacert_filename) {
-                  return util::from_hex<util::SHA256::digest_type>(
-                      line.substr(0, separator_pos));
-                }
-              }
-              return {};
-            };
-            const auto downloaded_checksum =
-                parse_checksum_file(downloaded_checksum_file.value());
-            if (!downloaded_checksum.has_value()) {
-              continue;
-            }
-
-            if (downloaded_checksum.value() ==
-                hash_of_currently_loaded_cacert) {
-              success = true;
-              continue;
-            }
-
-            const auto downloaded_cert_data =
-                download_file("https://curl.se/ca/cacert.pem"sv,
-                              cacert_filename, cacert_file_size_limit);
-            if (!downloaded_cert_data) {
-              continue;
-            }
-
-            const auto calculated_checksum =
-                util::sha256_digest(downloaded_cert_data.value());
-            if (downloaded_checksum.value() != calculated_checksum) {
-              LOG_WARN(yield, " Downloaded file checksum mismatch.");
-              continue;
-            }
-
-            const auto downloaded_cacert_timestamp =
-                parse_cacert_timestamp(downloaded_cert_data.value());
-            bool accept_new_timestamp = false;
-            if (!timestamp_of_currently_loaded_cacert.has_value() ||
-                !downloaded_cacert_timestamp.has_value()) {
-              LOG_WARN(yield, " Accepting potentially outdated cacert. "
-                              "Timestamps unavailable.");
-              accept_new_timestamp = true;
-            } else if (timestamp_of_currently_loaded_cacert->timezone ==
-                       downloaded_cacert_timestamp->timezone) {
-              if (downloaded_cacert_timestamp->timestamp >=
-                  timestamp_of_currently_loaded_cacert->timestamp) {
-                accept_new_timestamp = true;
-              } else {
-                LOG_WARN(yield, " Discarding outdated cacert");
-              }
-            } else {
-              constexpr auto max_gap_between_two_timezones =
-                  std::chrono::hours{26};
-              if (downloaded_cacert_timestamp->timestamp -
-                      max_gap_between_two_timezones >
-                  timestamp_of_currently_loaded_cacert->timestamp) {
-                accept_new_timestamp = true;
-              } else if (downloaded_cacert_timestamp->timestamp +
-                             max_gap_between_two_timezones >=
-                         timestamp_of_currently_loaded_cacert->timestamp) {
-                LOG_WARN(yield, " Accepting potentially outdated cacert with "
-                                "mismatching timezones");
-                accept_new_timestamp = true;
-              } else {
-                LOG_WARN(yield, " Discarding outdated cacert");
-              }
-            }
-            if (!accept_new_timestamp)
-              continue;
-
-            if (auto handle = util::file_io::open_or_create(
-                    yield.get_executor(), cacert_path_tmp);
-                handle.has_value()) {
-              if (const auto res = util::file_io::truncate(*handle, 0);
-                  !res.has_value()) {
-                LOG_ERROR(yield,
-                          " Failed to truncate cacert.pem file: ", res.error());
-                continue;
-              }
-              if (const auto write_result = util::file_io::write(
-                      *handle,
-                      asio::const_buffer{downloaded_cert_data->data(),
-                                         downloaded_cert_data->size()},
-                      yield);
-                  !write_result.has_value()) {
-                LOG_ERROR(yield, " Failed to write cacert.pem file: ",
-                          write_result.error());
-                continue;
-              }
-              handle->close();
-
-              sys::error_code ec;
-              fs::rename(cacert_path_tmp, cacert_path, ec);
-              if (ec) {
-                LOG_ERROR(yield, " Failed to move cacert.pem tmp file: ", ec);
-                continue;
-              }
-            } else {
-              LOG_ERROR(yield, " Failed to open cacert.pem for writing: ",
-                        handle.error());
-              continue;
-            }
-            hash_of_currently_loaded_cacert = downloaded_checksum.value();
-            timestamp_of_currently_loaded_cacert = downloaded_cacert_timestamp;
-
-            _config.reload_origin_ssl_ctx();
-            success = true;
-          }
+          updater.update_loop();
         });
   }
 }

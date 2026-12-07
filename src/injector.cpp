@@ -53,6 +53,7 @@
 
 #include "cxx/dns.h"
 #include "cxx/metrics.h"
+#include "ssl/ca_updater.h"
 
 namespace ouinet {
 
@@ -1084,6 +1085,47 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
                                   asio::yield_context yield) mutable {
     listen(_config, _dns_resolver, *proxy_server, Async(yield, cancel, trace));
   });
+
+  /*
+   * CA cert auto updater @TODO:
+   * Implement file downloading method and was_stopped() logic
+   */
+  if (_config.is_origin_ca_cert_store_auto_update_enabled()) {
+    spawn_detached(_exec, _cancel, _inner->_trace.tag("ca-updater"),
+        [&config = _config](Async yield) {
+          class ClientCAUpdate : public ssl::ca_updater::CACertUpdater {
+          private:
+            InjectorConfig &_config;
+            Async &_yield;
+
+          protected:
+            bool was_stopped() override {
+              throw std::logic_error("was_stopped() not implemented");
+            }
+
+            std::expected<std::string, sys::error_code>
+            download(const std::string_view url,
+                     const std::size_t max_file_size,
+                     const unsigned max_redirects) override {
+              throw std::logic_error("download() not implemented");
+            }
+
+            void on_update(asio::ssl::context &&new_ctx,
+                           const std::string_view cacert_filename) override {
+              _config.reload_origin_ssl_ctx(std::move(new_ctx), cacert_filename,
+                                            _yield);
+            }
+          public:
+            ClientCAUpdate(const std::string_view origin_ca_cert_store_path,
+                           InjectorConfig &config, Async &yield)
+                : CACertUpdater(origin_ca_cert_store_path, yield),
+                  _config(config), _yield(yield) {}
+          };
+          ClientCAUpdate updater { config.origin_ca_cert_store_path(), config, yield};
+
+          updater.update_loop();
+        });
+  }
 }
 
 void Injector::stop() {

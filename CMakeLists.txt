@@ -226,6 +226,7 @@ file(GLOB ouinet_common_sources
     "./src/cache/chain_hasher.cpp"
     "./src/cache/signed_head.cpp"
     "./src/ssl/ca_certificate.cpp"
+    "./src/ssl/ca_updater.cpp"
     "./src/ssl/util.cpp"
     "./src/bittorrent/*.cpp"
     "./src/bep5_swarms.cpp"

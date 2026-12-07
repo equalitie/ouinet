@@ -218,7 +218,7 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
     };
 
     if (test_case.server) {
-      injector_config.push_back("--tls-ca-cert-store-file="s +
+      injector_config.push_back("--origin-ca-cert-store-path="s +
                                 test_case.server->certificate_path().string());
       injector_config.push_back("--allow-private-targets");
     }
@@ -528,7 +528,7 @@ BOOST_AUTO_TEST_CASE(test_fetching_private_route) {
             // Bind to random ports to avoid clashes
             "--listen-on-tcp=127.0.0.1:0"s,
             "--front-end-ep=127.0.0.1:0"s,
-            "--tls-ca-cert-store-file="s + server.certificate_path().string(),
+            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
             "--allow-private-targets",
             "--trace-root=client",
         }),

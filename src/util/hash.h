@@ -1,7 +1,10 @@
 #pragma once
 
+#include "file_io.h"
+
 #include <array>
 #include <charconv>
+#include <concepts>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -191,6 +194,30 @@ inline SHA256::digest_type sha256_digest(const Arg &arg, const Rest &...rest) {
 template <class Arg, class... Rest>
 inline SHA512::digest_type sha512_digest(const Arg &arg, const Rest &...rest) {
   return SHA512::digest(arg, rest...);
+}
+
+template<class T> concept SupportedHashAlgorithm =
+  std::same_as<T, SHA1> ||
+  std::same_as<T, SHA256> ||
+  std::same_as<T, SHA512>;
+template<SupportedHashAlgorithm HashAlgo>
+std::expected<typename HashAlgo::digest_type, sys::error_code>
+file_digest(fs::path path, Async yield) {
+  auto handle = file_io::open_readonly(yield.get_executor(), path);
+  if (!handle.has_value())
+    return std::unexpected{handle.error()};
+
+  const auto file_size = file_io::file_size(handle.value());
+  if (!file_size.has_value())
+    return std::unexpected{file_size.error()};
+
+  std::string read_buffer;
+  read_buffer.resize(file_size.value(), '\0');
+  const auto file_data = file_io::read(*handle, asio::buffer(read_buffer), yield);
+  if (!file_data.has_value())
+    return std::unexpected{file_data.error()};
+
+  return HashAlgo::digest(read_buffer);
 }
 
 template <typename Digest> std::string to_hex(const Digest &digest) {
