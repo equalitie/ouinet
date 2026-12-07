@@ -837,7 +837,7 @@ private:
         current_url.set_scheme("https");
       } else {
         LOG_ERROR(yield, " Unsupported URL scheme: ", current_url.scheme());
-        return std::unexpected{ asio::error::operation_not_supported};
+        return std::unexpected{asio::error::operation_not_supported};
       }
       if (!current_url.has_authority() || current_url.encoded_host().empty()) {
         LOG_ERROR(yield, " URL has no host");

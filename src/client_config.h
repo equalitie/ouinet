@@ -154,7 +154,7 @@ public:
   // downloaded file to verify if the downloaded data actually loads.
   // Since it's already loaded, there's no need to waste it.
   void reload_origin_ssl_ctx(asio::ssl::context &&new_ctx,
-    std::string_view updated_filename, Async &yield);
+                             std::string_view updated_filename, Async &yield);
 
   size_t i2p_hops_per_tunnel() const { return _i2p_hops_per_tunnel; }
 
@@ -338,7 +338,8 @@ public:
   }
   // Could be blocked due to missing certs
   bool is_origin_access_usable() const noexcept {
-    return !_disable_origin_access && !_block_origin_access_due_to_missing_certs;
+    return !_disable_origin_access &&
+           !_block_origin_access_due_to_missing_certs;
   }
 
   bool is_proxy_access_enabled() const { return !_disable_proxy_access; }

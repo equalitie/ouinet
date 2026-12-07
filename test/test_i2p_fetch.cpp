@@ -504,40 +504,40 @@ BOOST_AUTO_TEST_CASE(test_fetching_private_route) {
         }),
         ctx, std::make_shared<MockDht>("injector", ctx.get_executor(), swarms));
 
-    Client client(
-        ctx,
-        make_config<ClientConfig>({
-            "./no_client_exec"s,
-            "--log-level=DEBUG"s,
-            "--repo"s,
-            root.make_subdir("client").string(),
-            "--injector-credentials"s,
-            injector_credentials,
-            "--i2p-bep3-tracker"s,
-            tracker_addr.as_str(),
-            "--cache-type=bep3-http-over-i2p"s,
-            "--cache-http-public-key"s,
-            injector.cache_http_public_key(),
-            "--injector-ep=i2p:" +
-                unwrap(injector.i2p_address(yield)).to_b32().as_str(),
-            "--injector-tls-cert-file"s,
-            injector.tls_cert_file().string(),
-            "--enable-i2p-service-ext"s,
-            util::str(sam_endpoint),
-            "--disable-origin-access"s,
-            // Bind to random ports to avoid clashes
-            "--listen-on-tcp=127.0.0.1:0"s,
-            "--front-end-ep=127.0.0.1:0"s,
-            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
-            "--allow-private-targets",
-            "--trace-root=client",
-        }),
-        [&ctx, swarms]() {
-          auto dht =
-              std::make_shared<MockDht>("client", ctx.get_executor(), swarms);
-          dht->can_not_see("injector");
-          return dht;
-        });
+    Client client(ctx,
+                  make_config<ClientConfig>({
+                      "./no_client_exec"s,
+                      "--log-level=DEBUG"s,
+                      "--repo"s,
+                      root.make_subdir("client").string(),
+                      "--injector-credentials"s,
+                      injector_credentials,
+                      "--i2p-bep3-tracker"s,
+                      tracker_addr.as_str(),
+                      "--cache-type=bep3-http-over-i2p"s,
+                      "--cache-http-public-key"s,
+                      injector.cache_http_public_key(),
+                      "--injector-ep=i2p:" +
+                          unwrap(injector.i2p_address(yield)).to_b32().as_str(),
+                      "--injector-tls-cert-file"s,
+                      injector.tls_cert_file().string(),
+                      "--enable-i2p-service-ext"s,
+                      util::str(sam_endpoint),
+                      "--disable-origin-access"s,
+                      // Bind to random ports to avoid clashes
+                      "--listen-on-tcp=127.0.0.1:0"s,
+                      "--front-end-ep=127.0.0.1:0"s,
+                      "--origin-ca-cert-store-path="s +
+                          server.certificate_path().string(),
+                      "--allow-private-targets",
+                      "--trace-root=client",
+                  }),
+                  [&ctx, swarms]() {
+                    auto dht = std::make_shared<MockDht>(
+                        "client", ctx.get_executor(), swarms);
+                    dht->can_not_see("injector");
+                    return dht;
+                  });
 
     // Clients are started explicitly
     client.start();

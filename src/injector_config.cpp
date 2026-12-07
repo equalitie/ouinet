@@ -393,17 +393,16 @@ InjectorConfig::InjectorConfig(int argc, const char **argv) {
         }
         if (at_least_one_failed) {
           throw std::runtime_error(
-          std::string("CA Certificate loading failed: ") +
-          _origin_ca_cert_store_path);
+              std::string("CA Certificate loading failed: ") +
+              _origin_ca_cert_store_path);
         }
       } else {
         ec = add_ca_file(*_origin_ssl_ctx, path);
       }
     }
     if (ec) {
-      throw std::runtime_error(
-          std::string("CA Certificate loading failed: ") +
-          _origin_ca_cert_store_path);
+      throw std::runtime_error(std::string("CA Certificate loading failed: ") +
+                               _origin_ca_cert_store_path);
     }
   }
 

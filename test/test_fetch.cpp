@@ -220,21 +220,21 @@ BOOST_DATA_TEST_CASE(test_client_fetch_from_injector,
     HttpServer server(ctx.get_executor(), root.make_subdir("server").path());
     const std::string injector_credentials = "username:password";
 
-    Injector injector(
-        make_config<InjectorConfig>({
-            "./no_injector_exec"s,
-            "--log-level=DEBUG",
-            "--repo"s,
-            root.make_subdir("injector").string(),
-            "--credentials"s,
-            injector_credentials,
-            "--listen-on-" + proto +
-                "=0.0.0.0:7070"s, // TODO: bind to random port
-            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
-            "--trace-root=injector"s,
-            "--allow-private-targets"s,
-        }),
-        ctx);
+    Injector injector(make_config<InjectorConfig>({
+                          "./no_injector_exec"s,
+                          "--log-level=DEBUG",
+                          "--repo"s,
+                          root.make_subdir("injector").string(),
+                          "--credentials"s,
+                          injector_credentials,
+                          "--listen-on-" + proto +
+                              "=0.0.0.0:7070"s, // TODO: bind to random port
+                          "--origin-ca-cert-store-path="s +
+                              server.certificate_path().string(),
+                          "--trace-root=injector"s,
+                          "--allow-private-targets"s,
+                      }),
+                      ctx);
 
     Client client(ctx, make_config<ClientConfig>({
                            "./no_client_exec"s,
@@ -306,23 +306,23 @@ BOOST_DATA_TEST_CASE(test_client_fetch_error_from_dcache,
       mallory.emplace(yield.get_executor(), mock_dht_swarms);
     }
 
-    Injector injector(
-        make_config<InjectorConfig>({
-            "./no_injector_exec"s,
-            "--log-level=DEBUG",
-            "--repo"s,
-            root.make_subdir("injector").string(),
-            "--credentials"s,
-            injector_credentials,
-            "--listen-on-" + proto +
-                "=0.0.0.0:7070"s, // TODO: bind to random port
-            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
-            "--trace-root=injector"s,
-            "--allow-private-targets"s,
-        }),
-        ctx,
-        std::make_shared<MockDht>("injector", yield.get_executor(),
-                                  mock_dht_swarms));
+    Injector injector(make_config<InjectorConfig>({
+                          "./no_injector_exec"s,
+                          "--log-level=DEBUG",
+                          "--repo"s,
+                          root.make_subdir("injector").string(),
+                          "--credentials"s,
+                          injector_credentials,
+                          "--listen-on-" + proto +
+                              "=0.0.0.0:7070"s, // TODO: bind to random port
+                          "--origin-ca-cert-store-path="s +
+                              server.certificate_path().string(),
+                          "--trace-root=injector"s,
+                          "--allow-private-targets"s,
+                      }),
+                      ctx,
+                      std::make_shared<MockDht>(
+                          "injector", yield.get_executor(), mock_dht_swarms));
 
     Client client(ctx,
                   make_config<ClientConfig>({
@@ -425,7 +425,8 @@ BOOST_DATA_TEST_CASE(test_storing_into_and_fetching_from_the_cache,
             root.make_subdir("injector").string(),
             "--credentials"s,
             injector_credentials,
-            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
+            "--origin-ca-cert-store-path="s +
+                server.certificate_path().string(),
             "--allow-private-targets",
             "--bt-bootstrap-no-default",
             "--bt-bootstrap-extra",
@@ -672,7 +673,8 @@ BOOST_DATA_TEST_CASE(test_fetching_private_route_many_times,
              "--disable-origin-access"s,
              // Bind to random ports to avoid clashes
              "--listen-on-tcp=127.0.0.1:0"s, "--front-end-ep=127.0.0.1:0"s,
-             "--origin-ca-cert-store-path="s + server.certificate_path().string(),
+             "--origin-ca-cert-store-path="s +
+                 server.certificate_path().string(),
              "--allow-private-targets", "--bt-bootstrap-no-default",
              "--bt-bootstrap-extra", util::str(dht_endpoint),
              "--bt-allow-martians", "--trace-root=client"}),

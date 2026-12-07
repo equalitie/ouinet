@@ -48,7 +48,7 @@ static void add_windows_root_certs(boost::asio::ssl::context &ctx,
 #endif // _WIN32
 
 namespace ouinet::ssl::util {
-
+-
 void load_tls_ca_certificates(asio::ssl::context &ctx) {
 #ifdef OUINET_HAS_HARDCODED_CA_CERTS
   ctx.add_certificate_authority(asio::const_buffer(
@@ -61,7 +61,8 @@ void load_tls_ca_certificates(asio::ssl::context &ctx) {
 #endif
 }
 
-void load_system_tls_ca_certificates(asio::ssl::context &ctx, sys::error_code &ec) {
+void load_system_tls_ca_certificates(asio::ssl::context &ctx,
+                                     sys::error_code &ec) {
 #ifdef OUINET_HAS_HARDCODED_CA_CERTS
   ctx.add_certificate_authority(
       asio::const_buffer(hardcoded_ca_certificates.data(),

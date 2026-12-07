@@ -128,7 +128,7 @@ public:
   // downloaded file to verify if the downloaded data actually loads.
   // Since it's already loaded, there's no need to waste it.
   void reload_origin_ssl_ctx(asio::ssl::context &&new_ctx,
-    std::string_view updated_filename, Async &yield);
+                             std::string_view updated_filename, Async &yield);
 
   const std::optional<I2pService::Config> &i2p_service_config() const {
     return _i2p_service_config;
