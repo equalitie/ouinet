@@ -386,8 +386,9 @@ InjectorConfig::InjectorConfig(int argc, const char **argv) {
         for (const auto &entry : fs::recursive_directory_iterator(path)) {
           if (!entry.is_regular_file())
             continue;
-          if (const auto ec_ = add_ca_file(*_origin_ssl_ctx, path)) {
-            LOG_ERROR("Failed to load CA certificate ", path, " : ", ec_);
+          if (const auto ec_ = add_ca_file(*_origin_ssl_ctx, entry.path())) {
+            LOG_ERROR("Failed to load CA certificate ", entry.path(), " : ",
+                      ec_);
             at_least_one_failed = true;
           }
         }
