@@ -196,11 +196,10 @@ inline SHA512::digest_type sha512_digest(const Arg &arg, const Rest &...rest) {
   return SHA512::digest(arg, rest...);
 }
 
-template<class T> concept SupportedHashAlgorithm =
-  std::same_as<T, SHA1> ||
-  std::same_as<T, SHA256> ||
-  std::same_as<T, SHA512>;
-template<SupportedHashAlgorithm HashAlgo>
+template <class T>
+concept SupportedHashAlgorithm =
+    std::same_as<T, SHA1> || std::same_as<T, SHA256> || std::same_as<T, SHA512>;
+template <SupportedHashAlgorithm HashAlgo>
 std::expected<typename HashAlgo::digest_type, sys::error_code>
 file_digest(fs::path path, Async yield) {
   auto handle = file_io::open_readonly(yield.get_executor(), path);
@@ -213,7 +212,8 @@ file_digest(fs::path path, Async yield) {
 
   std::string read_buffer;
   read_buffer.resize(file_size.value(), '\0');
-  const auto file_data = file_io::read(*handle, asio::buffer(read_buffer), yield);
+  const auto file_data =
+      file_io::read(*handle, asio::buffer(read_buffer), yield);
   if (!file_data.has_value())
     return std::unexpected{file_data.error()};
 

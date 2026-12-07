@@ -535,7 +535,8 @@ BOOST_AUTO_TEST_CASE(test_fetching_private_route) {
             // Bind to random ports to avoid clashes
             "--listen-on-tcp=127.0.0.1:0"s,
             "--front-end-ep=127.0.0.1:0"s,
-            "--origin-ca-cert-store-path="s + server.certificate_path().string(),
+            "--origin-ca-cert-store-path="s +
+              server.certificate_path().string(),
             "--allow-private-targets",
             "--trace-root=client",
         }),
