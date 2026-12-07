@@ -386,7 +386,7 @@ static void apply_safety_restrictions(std::optional<Route> &route,
 
 std::optional<Route> apply_config_restrictions(std::optional<Route> &route,
                                                const ClientConfig &config) {
-  if (!config.is_origin_access_enabled()) {
+  if (!config.is_origin_access_usable()) {
     remove_origin_access(route);
   }
 

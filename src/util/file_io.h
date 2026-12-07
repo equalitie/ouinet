@@ -59,6 +59,25 @@ OUINET_COMMON_API
 std::expected<void, sys::error_code> read(async_file_handle &,
                                           asio::mutable_buffer, Async);
 
+[[nodiscard]]
+inline std::expected<std::string, sys::error_code>
+read_whole_file(Async yield, const fs::path &path) {
+  auto handle = open_readonly(yield.get_executor(), path);
+  if (!handle)
+    return std::unexpected{handle.error()};
+
+  const auto file_size = file_io::file_size(handle.value());
+  if (!file_size)
+    return std::unexpected{file_size.error()};
+
+  std::string read_buffer;
+  read_buffer.resize(file_size.value(), '\0');
+  const auto read_data = read(*handle, asio::buffer(read_buffer), yield);
+  if (!read_data)
+    return std::unexpected{read_data.error()};
+  return read_buffer;
+}
+
 OUINET_COMMON_API
 [[nodiscard]]
 std::expected<void, sys::error_code> write(async_file_handle &,
