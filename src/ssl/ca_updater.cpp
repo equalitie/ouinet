@@ -47,6 +47,7 @@ parse_cacert_timestamp(const std::string_view cacert_data, Async &yield) {
               " Failed to parse cacert timestamp. Input: ", timestamp_str);
     return {};
   }
+
   if (!(input >> result.timezone)) {
     LOG_WARN(yield, " Failed to parse cacert timestamp timezone. Input: ",
              timestamp_str);
@@ -121,17 +122,18 @@ void CACertUpdater::update_loop() {
   util::SHA256::digest_type hash_of_currently_loaded_cacert;
   std::optional<CACERT_Timestamp> timestamp_of_currently_loaded_cacert;
 
-  const auto currently_loaded_cacert =
-      util::file_io::read_whole_file(_yield, _cacert_file);
-  if (currently_loaded_cacert) {
-    timestamp_of_currently_loaded_cacert =
-        parse_cacert_timestamp(currently_loaded_cacert.value(), _yield);
-    hash_of_currently_loaded_cacert =
-        util::sha256_digest(currently_loaded_cacert.value());
-  } else
-    LOG_WARN(_yield,
-             " Failed to read cacert file: ", currently_loaded_cacert.error());
-
+  {
+    const auto currently_loaded_cacert =
+        util::file_io::read_whole_file(_yield, _cacert_file);
+    if (currently_loaded_cacert) {
+      timestamp_of_currently_loaded_cacert =
+          parse_cacert_timestamp(currently_loaded_cacert.value(), _yield);
+      hash_of_currently_loaded_cacert =
+          util::sha256_digest(currently_loaded_cacert.value());
+    } else
+      LOG_WARN(_yield, " Failed to read cacert file: ",
+               currently_loaded_cacert.error());
+  }
   while (!was_stopped()) {
     if (!first_run) {
       // async_sleep here instead of deep inside while
