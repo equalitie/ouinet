@@ -1091,7 +1091,8 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
    * Implement file downloading method and was_stopped() logic
    */
   if (_config.is_origin_ca_cert_store_auto_update_enabled()) {
-    spawn_detached(_exec, _cancel, _inner->_trace.tag("ca-updater"),
+    spawn_detached(
+        _exec, _cancel, _inner->_trace.tag("ca-updater"),
         [&config = _config](Async yield) {
           class ClientCAUpdate : public ssl::ca_updater::CACertUpdater {
           private:
@@ -1115,13 +1116,15 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
               _config.reload_origin_ssl_ctx(std::move(new_ctx), cacert_filename,
                                             _yield);
             }
+
           public:
             ClientCAUpdate(const std::string_view origin_ca_cert_store_path,
                            InjectorConfig &config, Async &yield)
                 : CACertUpdater(origin_ca_cert_store_path, yield),
                   _config(config), _yield(yield) {}
           };
-          ClientCAUpdate updater { config.origin_ca_cert_store_path(), config, yield};
+          ClientCAUpdate updater{config.origin_ca_cert_store_path(), config,
+                                 yield};
 
           updater.update_loop();
         });
