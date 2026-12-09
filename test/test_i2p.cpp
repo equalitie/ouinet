@@ -94,20 +94,9 @@ struct Handshake {
   static constexpr std::string_view request_msg = "request";
   static constexpr std::string_view reply_msg = "reply";
 
-  // send request, receive reply
-  static void client(tcp::socket &socket, Async yield) {
-    auto ec = try_client(socket, yield);
-    BOOST_REQUIRE_MESSAGE(!ec, "Client handshake failed: " << ec.message());
-  }
-
-  // receive request, send reply
-  static void server(tcp::socket &socket, Async yield) {
-    auto ec = try_server(socket, yield);
-    BOOST_REQUIRE_MESSAGE(!ec, "Server handshake failed: " << ec.message());
-  }
-
-  // Like `client` but returns I/O errors instead of failing the test.
-  static sys::error_code try_client(tcp::socket &socket, Async yield) {
+  // Send request, receive reply. Returns I/O errors (to allow retrying) but
+  // fails the test on unexpected data.
+  static sys::error_code client(tcp::socket &socket, Async yield) {
     if (auto r = asio::async_write(socket, asio::buffer(request_msg), yield);
         !r) {
       return r.error();
@@ -121,8 +110,9 @@ struct Handshake {
     return {};
   }
 
-  // Like `server` but returns I/O errors instead of failing the test.
-  static sys::error_code try_server(tcp::socket &socket, Async yield) {
+  // Receive request, send reply. Returns I/O errors (to allow retrying) but
+  // fails the test on unexpected data.
+  static sys::error_code server(tcp::socket &socket, Async yield) {
     std::string buffer_rx(request_msg.size(), 'X');
     if (auto r = asio::async_read(socket, asio::buffer(buffer_rx), yield);
         !r) {
@@ -137,12 +127,71 @@ struct Handshake {
   }
 };
 
+// I2P by its nature is less stable than local TCP, so re-trying is necessary
+// for stable tests. A successful `connect` doesn't guarantee the stream
+// actually reaches the peer (i2pd's SAM bridge reports success before the peer
+// responds), and established streams occasionally get dropped, so a connection
+// is only considered established once the handshake completes.
+
+// Accepts connections on `session` until one completes the server side of the
+// handshake, and returns it. Connections failing the handshake are dropped
+// (the client reconnects when an attempt fails).
+tcp::socket accept_with_handshake(I2pSession &session, Async yield) {
+  while (true) {
+    auto socket = unwrap(session.accept(yield));
+    if (auto ec = Handshake::server(socket, yield)) {
+      BOOST_TEST_MESSAGE("Server handshake failed: " << ec.message());
+      continue;
+    }
+    return socket;
+  }
+}
+
+struct ConnectResult {
+  tcp::socket socket;
+  // Number of attempts which failed before the successful one.
+  unsigned failed_attempts;
+};
+
+// Connects to `server_addr` and performs the client side of the handshake,
+// retrying on failure. Fails the test if all attempts fail.
+ConnectResult connect_with_retry(I2pSession &session,
+                                 const I2pAddress &server_addr, Async yield) {
+  // Connection attempts which don't reach the server can take a while to fail
+  // (or hang), so each attempt gets a deadline. Note the very first connection
+  // to a destination can take around a minute or more.
+  const unsigned max_attempts = 3;
+  const auto attempt_timeout = 2min;
+
+  for (unsigned attempt = 1;; ++attempt) {
+    auto r = timeout(
+        attempt_timeout,
+        [&](Async yield) -> std::expected<tcp::socket, sys::error_code> {
+          auto s = session.connect(server_addr, yield);
+          if (!s) {
+            return std::unexpected(s.error());
+          }
+          if (auto ec = Handshake::client(*s, yield)) {
+            return std::unexpected(ec);
+          }
+          return std::move(*s);
+        },
+        yield);
+
+    if (r) {
+      return ConnectResult{std::move(*r), attempt - 1};
+    }
+
+    BOOST_TEST_MESSAGE("Connection attempt " << attempt << " of "
+                                             << max_attempts
+                                             << " failed: " << r.error().message());
+    BOOST_REQUIRE_MESSAGE(attempt < max_attempts,
+                          "Failed to connect to the server");
+  }
+}
+
 // Create a connected socket pair and pass individual sockets to the
-// corresponding jobs. I2P by its nature is less stable than local TCP, so
-// re-trying is necessary for stable tests: a successful `connect` doesn't
-// guarantee the stream actually reaches the peer (i2pd's SAM bridge reports
-// success before the peer responds), so the connection is only considered
-// established once the handshake completes.
+// corresponding jobs.
 template <class ServerJob, class ClientJob>
 void run_connected(asio::io_context &ctx, ServerJob server_job,
                    ClientJob client_job) {
@@ -165,22 +214,12 @@ void run_connected(asio::io_context &ctx, ServerJob server_job,
         auto session = unwrap(i2p_service.create_session(yield));
         shared->server_ep.set_value(session.local_addr());
 
-        // Keep accepting until a connection completes the handshake. The
-        // client reconnects when an attempt fails.
-        std::optional<tcp::socket> socket;
-        while (!socket) {
-          auto s = unwrap(session.accept(yield));
-          if (auto ec = Handshake::try_server(s, yield)) {
-            BOOST_TEST_MESSAGE("Server handshake failed: " << ec.message());
-            continue;
-          }
-          socket = std::move(s);
-        }
+        auto socket = accept_with_handshake(session, yield);
 
         lock.release();
         shared->client_finished.wait(yield);
 
-        job(std::move(session), std::move(*socket), yield);
+        job(std::move(session), std::move(socket), yield);
       },
       // Client
       [shared, lock = shared->client_finished.lock(),
@@ -188,44 +227,12 @@ void run_connected(asio::io_context &ctx, ServerJob server_job,
         auto session = unwrap(i2p_service.create_session(yield));
         auto server_ep = *shared->server_ep.get_future().wait(yield);
 
-        // Connection attempts which don't reach the server can take a while
-        // to fail (or hang), so each attempt gets a deadline. Note the very
-        // first connection to a destination can take around a minute.
-        const unsigned max_attempts = 3;
-        const auto attempt_timeout = 2min;
-
-        std::optional<tcp::socket> socket;
-        for (unsigned attempt = 1;; ++attempt) {
-          auto r = timeout(
-              attempt_timeout,
-              [&](Async yield) -> std::expected<tcp::socket, sys::error_code> {
-                auto s = session.connect(server_ep, yield);
-                if (!s) {
-                  return std::unexpected(s.error());
-                }
-                if (auto ec = Handshake::try_client(*s, yield)) {
-                  return std::unexpected(ec);
-                }
-                return std::move(*s);
-              },
-              yield);
-
-          if (r) {
-            socket = std::move(*r);
-            break;
-          }
-
-          BOOST_TEST_MESSAGE("Connection attempt " << attempt << " of "
-                                                   << max_attempts << " failed: "
-                                                   << r.error().message());
-          BOOST_REQUIRE_MESSAGE(attempt < max_attempts,
-                                "Failed to connect to the server");
-        }
+        auto socket = connect_with_retry(session, server_ep, yield).socket;
 
         lock.release();
         shared->server_finished.wait(yield);
 
-        job(std::move(session), std::move(*socket), yield);
+        job(std::move(session), std::move(socket), yield);
       });
 
   ctx.run();
@@ -333,12 +340,13 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
 
   struct SharedState {
     SharedState(asio::any_io_executor exec)
-        : server_ep(exec), server_finished(exec) {}
+        : server_ep(exec), server_finished(exec), client_finished(exec) {}
 
     Promise<I2pAddress> server_ep;
     const unsigned subsequent_conn_count = 32;
     const steady_clock::time_point conn0_start = steady_clock::now();
     WaitCondition server_finished;
+    WaitCondition client_finished;
   };
 
   auto shared = make_shared<SharedState>(ctx.get_executor());
@@ -349,15 +357,32 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
       [shared, lock = shared->server_finished.lock()](
           I2pSession session, tcp::socket socket_, Async yield) mutable {
         shared->server_ep.set_value(session.local_addr());
-        for (unsigned i = 0; i < shared->subsequent_conn_count; i++) {
-          assert(!yield.is_cancelled());
-          auto socket = unwrap(session.accept(yield));
-          Handshake::server(socket, yield);
-          BOOST_TEST_MESSAGE("Server accept #" << (i + 1));
+
+        // Keep accepting until the client is done. The server doesn't count
+        // the connections itself: a connection can complete the handshake on
+        // this side and still fail on the client side (if the reply gets
+        // lost), in which case the client retries.
+        for (unsigned i = 1;; ++i) {
+          auto socket = select(
+              yield,
+              [&](Async yield) -> std::optional<tcp::socket> {
+                return accept_with_handshake(session, yield);
+              },
+              [&](Async yield) -> std::optional<tcp::socket> {
+                std::ignore = shared->client_finished.wait(yield);
+                return std::nullopt;
+              });
+
+          if (!socket) {
+            break;
+          }
+
+          BOOST_TEST_MESSAGE("Server accept #" << i);
         }
       },
       // Client
-      [shared](I2pSession session, tcp::socket socket_, Async yield) mutable {
+      [shared, client_lock = shared->client_finished.lock()](
+          I2pSession session, tcp::socket socket_, Async yield) mutable {
         auto server_ep = *shared->server_ep.get_future().wait(yield);
         steady_clock::time_point conn0_end = steady_clock::now();
 
@@ -372,19 +397,28 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
                                           accu::tag::min, accu::tag::max>>
             acc;
 
+        // Failed attempts are retried. The time of a connection includes the
+        // time spent on its failed attempts, as that's what an application
+        // would experience.
+        unsigned failed_attempts = 0;
+
         for (unsigned i = 0; i < shared->subsequent_conn_count; i++) {
           assert(!yield.is_cancelled());
 
           auto conn_start = steady_clock::now();
-          auto socket = unwrap(session.connect(server_ep, yield));
-
-          Handshake::client(socket, yield);
-
+          auto conn = connect_with_retry(session, server_ep, yield);
           auto conn_end = steady_clock::now();
+
+          failed_attempts += conn.failed_attempts;
 
           auto duration_s = as_seconds(conn_end - conn_start);
           BOOST_TEST_MESSAGE("Connection #" << (i + 1) << " established in "
-                                            << duration_s << " seconds");
+                                            << duration_s << " seconds"
+                                            << (conn.failed_attempts
+                                                    ? util::str(" after ",
+                                                                conn.failed_attempts,
+                                                                " failed attempt(s)")
+                                                    : ""));
 
           acc(duration_s);
         }
@@ -396,6 +430,9 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
         std::cout << "    std deviation: " << sqrt(accu::variance(acc)) << "\n";
         std::cout << "    min:           " << accu::min(acc) << "\n";
         std::cout << "    max:           " << accu::max(acc) << "\n";
+        std::cout << "    failed attempts: " << failed_attempts << "\n";
+
+        client_lock.release();
 
         shared->server_finished.wait(yield);
       });
