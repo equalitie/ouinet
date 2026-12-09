@@ -96,24 +96,53 @@ struct Handshake {
 
   // send request, receive reply
   static void client(tcp::socket &socket, Async yield) {
-    unwrap(asio::async_write(socket, asio::buffer(request_msg), yield));
-    std::string buffer_rx(reply_msg.size(), 'X');
-    unwrap(asio::async_read(socket, asio::buffer(buffer_rx), yield));
-    BOOST_REQUIRE_EQUAL(buffer_rx, reply_msg);
+    auto ec = try_client(socket, yield);
+    BOOST_REQUIRE_MESSAGE(!ec, "Client handshake failed: " << ec.message());
   }
 
   // receive request, send reply
   static void server(tcp::socket &socket, Async yield) {
+    auto ec = try_server(socket, yield);
+    BOOST_REQUIRE_MESSAGE(!ec, "Server handshake failed: " << ec.message());
+  }
+
+  // Like `client` but returns I/O errors instead of failing the test.
+  static sys::error_code try_client(tcp::socket &socket, Async yield) {
+    if (auto r = asio::async_write(socket, asio::buffer(request_msg), yield);
+        !r) {
+      return r.error();
+    }
+    std::string buffer_rx(reply_msg.size(), 'X');
+    if (auto r = asio::async_read(socket, asio::buffer(buffer_rx), yield);
+        !r) {
+      return r.error();
+    }
+    BOOST_REQUIRE_EQUAL(buffer_rx, reply_msg);
+    return {};
+  }
+
+  // Like `server` but returns I/O errors instead of failing the test.
+  static sys::error_code try_server(tcp::socket &socket, Async yield) {
     std::string buffer_rx(request_msg.size(), 'X');
-    unwrap(asio::async_read(socket, asio::buffer(buffer_rx), yield));
+    if (auto r = asio::async_read(socket, asio::buffer(buffer_rx), yield);
+        !r) {
+      return r.error();
+    }
     BOOST_REQUIRE_EQUAL(buffer_rx, request_msg);
-    unwrap(asio::async_write(socket, asio::buffer(reply_msg), yield));
+    if (auto r = asio::async_write(socket, asio::buffer(reply_msg), yield);
+        !r) {
+      return r.error();
+    }
+    return {};
   }
 };
 
 // Create a connected socket pair and pass individual sockets to the
 // corresponding jobs. I2P by its nature is less stable than local TCP, so
-// re-trying is necessary for stable tests.
+// re-trying is necessary for stable tests: a successful `connect` doesn't
+// guarantee the stream actually reaches the peer (i2pd's SAM bridge reports
+// success before the peer responds), so the connection is only considered
+// established once the handshake completes.
 template <class ServerJob, class ClientJob>
 void run_connected(asio::io_context &ctx, ServerJob server_job,
                    ClientJob client_job) {
@@ -136,13 +165,22 @@ void run_connected(asio::io_context &ctx, ServerJob server_job,
         auto session = unwrap(i2p_service.create_session(yield));
         shared->server_ep.set_value(session.local_addr());
 
-        auto socket = unwrap(session.accept(yield));
-        Handshake::server(socket, yield);
+        // Keep accepting until a connection completes the handshake. The
+        // client reconnects when an attempt fails.
+        std::optional<tcp::socket> socket;
+        while (!socket) {
+          auto s = unwrap(session.accept(yield));
+          if (auto ec = Handshake::try_server(s, yield)) {
+            BOOST_TEST_MESSAGE("Server handshake failed: " << ec.message());
+            continue;
+          }
+          socket = std::move(s);
+        }
 
         lock.release();
         shared->client_finished.wait(yield);
 
-        job(std::move(session), std::move(socket), yield);
+        job(std::move(session), std::move(*socket), yield);
       },
       // Client
       [shared, lock = shared->client_finished.lock(),
@@ -150,13 +188,44 @@ void run_connected(asio::io_context &ctx, ServerJob server_job,
         auto session = unwrap(i2p_service.create_session(yield));
         auto server_ep = *shared->server_ep.get_future().wait(yield);
 
-        auto socket = unwrap(session.connect(server_ep, yield));
-        Handshake::client(socket, yield);
+        // Connection attempts which don't reach the server can take a while
+        // to fail (or hang), so each attempt gets a deadline. Note the very
+        // first connection to a destination can take around a minute.
+        const unsigned max_attempts = 3;
+        const auto attempt_timeout = 2min;
+
+        std::optional<tcp::socket> socket;
+        for (unsigned attempt = 1;; ++attempt) {
+          auto r = timeout(
+              attempt_timeout,
+              [&](Async yield) -> std::expected<tcp::socket, sys::error_code> {
+                auto s = session.connect(server_ep, yield);
+                if (!s) {
+                  return std::unexpected(s.error());
+                }
+                if (auto ec = Handshake::try_client(*s, yield)) {
+                  return std::unexpected(ec);
+                }
+                return std::move(*s);
+              },
+              yield);
+
+          if (r) {
+            socket = std::move(*r);
+            break;
+          }
+
+          BOOST_TEST_MESSAGE("Connection attempt " << attempt << " of "
+                                                   << max_attempts << " failed: "
+                                                   << r.error().message());
+          BOOST_REQUIRE_MESSAGE(attempt < max_attempts,
+                                "Failed to connect to the server");
+        }
 
         lock.release();
         shared->server_finished.wait(yield);
 
-        job(std::move(session), std::move(socket), yield);
+        job(std::move(session), std::move(*socket), yield);
       });
 
   ctx.run();
