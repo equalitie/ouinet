@@ -114,6 +114,16 @@ struct I2pd::InnerExe : I2pd::InnerBase {
             if (!size_r.has_value()) {
               LOG_DEBUG(_trace, " ", size_r.error().message());
               print_tail();
+
+              // If i2pd terminated (or we otherwise stopped reading its
+              // output) before it reported the SAM endpoint, it never will.
+              // Wake up `wait_for_sam_endpoint_log_line` so it doesn't wait
+              // forever.
+              if (!_sam_ep) {
+                _sam_ep = std::unexpected(size_r.error());
+                _cv.notify();
+              }
+
               break;
             }
 

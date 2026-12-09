@@ -5,9 +5,11 @@
 #include "logger.h"
 #include "namespaces.h"
 #include "ouiservice/i2p/address.h"
+#include "ouiservice/i2p/i2pd.h"
 #include "ouiservice/i2p/session.h"
 #include "task.h"
 #include "util/async.h"
+#include "util/async_test.h"
 #include "util/i2p.h"
 #include "util/promise.h"
 #include "util/random.h"
@@ -330,4 +332,34 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
       });
 
   ctx.run();
+}
+
+// If the i2pd process terminates before reporting its SAM endpoint (e.g.,
+// because another i2pd process holds the lock on the same data directory),
+// `I2pd::start_exe` must fail instead of waiting forever.
+BOOST_AUTO_TEST_CASE(test_start_exe_early_exit) {
+#ifdef __unix__
+  if (!I2pd::is_start_exe_implemented()) {
+    BOOST_TEST_MESSAGE("Skipping: not compiled with WITH_I2PD_EXE=ON");
+    return;
+  }
+
+  async_test([](Async yield) {
+    TestDir dir;
+
+    // An executable that exits immediately without printing anything.
+    auto r = timeout(
+        30s,
+        [&](Async yield) {
+          return I2pd::start_exe("/bin/false", I2pd::Config(dir.path()),
+                                 yield);
+        },
+        yield);
+
+    BOOST_REQUIRE(!r);
+    BOOST_REQUIRE_NE(r.error(), asio::error::timed_out);
+  });
+#else
+  BOOST_TEST_MESSAGE("Skipping: requires /bin/false");
+#endif
 }
