@@ -141,8 +141,9 @@ static void test_cancel_one_side(Op op) {
   std::optional<boost::system::error_code> push_ec;
   std::optional<boost::system::error_code> pop_ec;
 
-  buffer.async_push(asio::buffer(push_data), push_ep,
-                    [&](boost::system::error_code ec, size_t) { push_ec = ec; });
+  buffer.async_push(
+      asio::buffer(push_data), push_ep,
+      [&](boost::system::error_code ec, size_t) { push_ec = ec; });
   buffer.async_pop(asio::buffer(pop_data), pop_ep,
                    [&](boost::system::error_code ec, size_t) { pop_ec = ec; });
 

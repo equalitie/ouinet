@@ -55,8 +55,8 @@ static void ping_pong(ouisync_service::OuisyncSocket &alice_socket,
   {
     udp::endpoint peer;
     std::string buffer_data(32, ' ');
-    auto recv_size = unwrap(bob_socket.async_receive_from(
-        asio::buffer(buffer_data), peer, yield));
+    auto recv_size = unwrap(
+        bob_socket.async_receive_from(asio::buffer(buffer_data), peer, yield));
     BOOST_REQUIRE_EQUAL(recv_size, 4);
     BOOST_REQUIRE_EQUAL(buffer_data.substr(0, recv_size), ping);
 
@@ -115,8 +115,8 @@ BOOST_AUTO_TEST_CASE(test_ping) {
 }
 
 // Cancelling must abort only the operations initiated by the user of the
-// socket, and the socket must remain usable afterwards. asio_utp relies on this:
-// it cancels the underlying socket whenever it has no pending receive.
+// socket, and the socket must remain usable afterwards. asio_utp relies on
+// this: it cancels the underlying socket whenever it has no pending receive.
 BOOST_AUTO_TEST_CASE(test_usable_after_cancel) {
   get_logger().set_threshold(DEBUG);
 
