@@ -29,10 +29,9 @@ windows / cpp-rust-tests:
     - shell+docker
   timeout: 60 minutes
   script:
-    # test_ouisync is excluded because under wine Ouisync can't bind its QUIC
-    # listeners (quinn-udp fails with WSAEOPNOTSUPP / WSAENOPROTOOPT), so the
-    # test's peers never connect. See
-    # https://github.com/quinn-rs/quinn/issues/2796
+    # test_ouisync and test_ouisync_socket are excluded because under wine Ouisync can't bind its
+    # QUIC listeners (quinn-udp fails with WSAEOPNOTSUPP / WSAENOPROTOOPT), so the test's peers
+    # never connect. See https://github.com/quinn-rs/quinn/issues/2796
     - >
       ./docker/linux.sh
       --target-os windows
@@ -45,6 +44,7 @@ windows / cpp-rust-tests:
       --exclude-test test_i2p_tracker
       --exclude-test test_transport
       --exclude-test test_ouisync
+      --exclude-test test_ouisync_socket
       $CONTAINER_ARGS
   needs:
     - job: "windows / build"
