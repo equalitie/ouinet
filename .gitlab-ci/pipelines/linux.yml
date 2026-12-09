@@ -12,8 +12,9 @@ linux / build:
       --target-os $TARGET_OS
       --artifact-dir $BUILD_PATH
       --cmake-build-type $CMAKE_BUILD_TYPE
-      --artifact-extra test/bt_bep5
       --with-ouisync
+      --with-i2pd
+      --artifact-extra test/bt_bep5
       $CONTAINER_ARGS
   artifacts:
     paths:
@@ -35,6 +36,7 @@ linux / cpp-rust-tests:
       ./docker/linux.sh
       --target-os linux
       --with-ouisync
+      --with-i2pd
       --run-cpp-rust-tests
       --exclude-test test_i2p
       --exclude-test test_i2p_fetch
@@ -57,6 +59,7 @@ linux / python-tests:
       ./docker/linux.sh
       --target-os linux
       --with-ouisync
+      --with-i2pd
       --run-python-tests
       $CONTAINER_ARGS
   needs:
