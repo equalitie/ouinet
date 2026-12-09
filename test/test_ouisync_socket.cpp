@@ -24,6 +24,71 @@ using namespace ouinet;
 using boost::asio::ip::udp;
 using boost::system::error_code;
 
+// Sends PING from `alice_socket` to `bob_socket`, then PONG back, checking that
+// both arrive intact.
+static void ping_pong(ouisync_service::OuisyncSocket &alice_socket,
+                      udp::socket &bob_socket, Async yield) {
+  const std::string ping("ping");
+  const std::string pong("pong");
+
+  // Send PING
+  {
+    auto buffer = asio::buffer(ping);
+    error_code send_ec;
+    size_t send_size = 0;
+
+    WaitCondition wc(yield.get_executor());
+
+    alice_socket.async_send_to(
+        std::span(&buffer, 1), bob_socket.local_endpoint(),
+        [&, lock = wc.lock()](error_code ec, size_t size) {
+          send_ec = ec;
+          send_size = size;
+        });
+
+    unwrap(wc.wait(yield));
+    BOOST_REQUIRE_EQUAL(send_ec, error_code());
+    BOOST_REQUIRE_EQUAL(send_size, 4);
+  }
+
+  // Receive PING, send PONG
+  {
+    udp::endpoint peer;
+    std::string buffer_data(32, ' ');
+    auto recv_size = unwrap(bob_socket.async_receive_from(
+        asio::buffer(buffer_data), peer, yield));
+    BOOST_REQUIRE_EQUAL(recv_size, 4);
+    BOOST_REQUIRE_EQUAL(buffer_data.substr(0, recv_size), ping);
+
+    auto send_size =
+        unwrap(bob_socket.async_send_to(asio::buffer(pong), peer, yield));
+    BOOST_REQUIRE_EQUAL(send_size, 4);
+  }
+
+  // Receive PONG
+  {
+    udp::endpoint peer;
+    std::string buffer_data(32, ' ');
+    auto buffer = asio::buffer(buffer_data);
+    error_code recv_ec;
+    size_t recv_size = 0;
+
+    WaitCondition wc(yield.get_executor());
+
+    alice_socket.async_receive_from(
+        std::span(&buffer, 1), peer,
+        [&, lock = wc.lock()](error_code ec, size_t size) {
+          recv_ec = ec;
+          recv_size = size;
+        });
+
+    unwrap(wc.wait(yield));
+    BOOST_REQUIRE_EQUAL(recv_ec, error_code());
+    BOOST_REQUIRE_EQUAL(recv_size, 4);
+    BOOST_REQUIRE_EQUAL(buffer_data.substr(0, recv_size), pong);
+  }
+}
+
 BOOST_AUTO_TEST_CASE(test_ping) {
   get_logger().set_threshold(DEBUG);
 
@@ -44,67 +109,44 @@ BOOST_AUTO_TEST_CASE(test_ping) {
     auto bob_socket =
         udp::socket(yield.get_executor(),
                     udp::endpoint(asio::ip::address_v4::loopback(), 0));
-    auto bob_endpoint = bob_socket.local_endpoint();
 
-    const std::string ping("ping");
-    const std::string pong("pong");
+    ping_pong(alice_socket, bob_socket, yield);
+  });
+}
 
-    // Send PING
-    {
-      auto buffer = asio::buffer(ping);
-      error_code send_ec;
-      size_t send_size = 0;
+// Cancelling must abort only the operations initiated by the user of the
+// socket, and the socket must remain usable afterwards. asio_utp relies on this:
+// it cancels the underlying socket whenever it has no pending receive.
+BOOST_AUTO_TEST_CASE(test_usable_after_cancel) {
+  get_logger().set_threshold(DEBUG);
 
-      WaitCondition wc(yield.get_executor());
+  async_test([](Async yield) {
+    TestDir root;
 
-      alice_socket.async_send_to(
-          std::span(&buffer, 1), bob_endpoint,
-          [&, lock = wc.lock()](error_code ec, size_t size) {
-            send_ec = ec;
-            send_size = size;
-          });
+    ouisync::init_log();
 
-      unwrap(wc.wait(yield));
-      BOOST_REQUIRE_EQUAL(send_ec, error_code());
-      BOOST_REQUIRE_EQUAL(send_size, 4);
-    }
+    ouisync::Service service(yield.get_executor());
+    unwrap(service.start(root.string(), nullptr, yield));
 
-    // Receive PING, send PONG
-    {
-      udp::endpoint peer;
-      std::string buffer_data(32, ' ');
-      auto recv_size = unwrap(bob_socket.async_receive_from(
-          asio::buffer(buffer_data), peer, yield));
-      BOOST_REQUIRE_EQUAL(recv_size, 4);
-      BOOST_REQUIRE_EQUAL(buffer_data.substr(0, recv_size), ping);
+    auto session = unwrap(ouisync::Session::connect(root.path(), yield));
+    unwrap(session.bind_network({"quic/127.0.0.1:0"}, yield));
 
-      auto send_size =
-          unwrap(bob_socket.async_send_to(asio::buffer(pong), peer, yield));
-      BOOST_REQUIRE_EQUAL(send_size, 4);
-    }
+    auto alice_socket =
+        unwrap(ouisync_service::OuisyncSocket::open(session, udp::v4(), yield));
 
-    // Receive PONG
-    {
-      udp::endpoint peer;
-      std::string buffer_data(32, ' ');
-      auto buffer = asio::buffer(buffer_data);
-      error_code recv_ec;
-      size_t recv_size = 0;
+    auto bob_socket =
+        udp::socket(yield.get_executor(),
+                    udp::endpoint(asio::ip::address_v4::loopback(), 0));
 
-      WaitCondition wc(yield.get_executor());
+    // Exchange some datagrams first so the socket's internal machinery is up
+    // and waiting for more.
+    ping_pong(alice_socket, bob_socket, yield);
 
-      alice_socket.async_receive_from(
-          std::span(&buffer, 1), peer,
-          [&, lock = wc.lock()](error_code ec, size_t size) {
-            recv_ec = ec;
-            recv_size = size;
-          });
+    error_code ec;
+    alice_socket.cancel(ec);
+    BOOST_REQUIRE(!ec);
 
-      unwrap(wc.wait(yield));
-      BOOST_REQUIRE_EQUAL(recv_ec, error_code());
-      BOOST_REQUIRE_EQUAL(recv_size, 4);
-      BOOST_REQUIRE_EQUAL(buffer_data.substr(0, recv_size), pong);
-    }
+    ping_pong(alice_socket, bob_socket, yield);
   });
 }
 

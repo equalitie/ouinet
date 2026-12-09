@@ -144,7 +144,19 @@ public:
   // Cancels all pending operations (push and/or pop). The buffer can still be
   // used normally afterwards.
   void cancel() {
+    cancel_push();
+    cancel_pop();
+  }
+
+  // Cancels the pending push operation (`async_push` or `async_wait_push`), if
+  // any. The buffer can still be used normally afterwards.
+  void cancel_push() {
     complete(_pending_push, boost::asio::error::operation_aborted, 0);
+  }
+
+  // Cancels the pending pop operation (`async_pop` or `async_wait_pop`), if
+  // any. The buffer can still be used normally afterwards.
+  void cancel_pop() {
     complete(_pending_pop, boost::asio::error::operation_aborted, 0);
   }
 

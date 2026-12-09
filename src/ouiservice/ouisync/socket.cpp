@@ -256,8 +256,13 @@ void OuisyncSocket::cancel(error_code &ec) {
     return;
   }
 
-  _state->incoming.cancel();
-  _state->outgoing.cancel();
+  // Cancel only the operations initiated by the user of this socket:
+  // `async_receive_from` pops from `incoming` and `async_send_to` pushes to
+  // `outgoing`. The other ends of the buffers are used by `recv_loop` and
+  // `send_loop` which must keep running, otherwise the socket would stop
+  // receiving or sending for good.
+  _state->incoming.cancel_pop();
+  _state->outgoing.cancel_push();
   ec = error_code();
 }
 

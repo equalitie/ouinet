@@ -121,3 +121,61 @@ BOOST_AUTO_TEST_CASE(cancellation) {
 
   BOOST_REQUIRE(done);
 }
+
+enum class Op { push, pop };
+
+// Starts a push and a pop that both stay pending: the pop because the buffer is
+// empty and the push because the datagram is larger than the buffer capacity.
+// Then cancels only the given one (using `cancel_push` or `cancel_pop`) and
+// checks the other one remains pending.
+static void test_cancel_one_side(Op op) {
+  asio::io_context ctx;
+
+  ouisync_service::detail::AsyncDatagramBuffer buffer(ctx.get_executor(), 32);
+
+  std::vector<uint8_t> push_data(33, 0);
+  std::vector<uint8_t> pop_data(33, 0);
+  asio::ip::udp::endpoint push_ep;
+  asio::ip::udp::endpoint pop_ep;
+
+  std::optional<boost::system::error_code> push_ec;
+  std::optional<boost::system::error_code> pop_ec;
+
+  buffer.async_push(asio::buffer(push_data), push_ep,
+                    [&](boost::system::error_code ec, size_t) { push_ec = ec; });
+  buffer.async_pop(asio::buffer(pop_data), pop_ep,
+                   [&](boost::system::error_code ec, size_t) { pop_ec = ec; });
+
+  ctx.poll();
+  BOOST_REQUIRE(!push_ec);
+  BOOST_REQUIRE(!pop_ec);
+
+  switch (op) {
+  case Op::push:
+    buffer.cancel_push();
+    break;
+  case Op::pop:
+    buffer.cancel_pop();
+    break;
+  }
+
+  ctx.poll();
+
+  auto &cancelled_ec = op == Op::push ? push_ec : pop_ec;
+  auto &pending_ec = op == Op::push ? pop_ec : push_ec;
+
+  BOOST_REQUIRE(cancelled_ec);
+  BOOST_REQUIRE_EQUAL(*cancelled_ec, asio::error::operation_aborted);
+  BOOST_REQUIRE(!pending_ec);
+
+  // Clean up the remaining operation.
+  buffer.cancel();
+  ctx.run();
+
+  BOOST_REQUIRE(pending_ec);
+  BOOST_REQUIRE_EQUAL(*pending_ec, asio::error::operation_aborted);
+}
+
+BOOST_AUTO_TEST_CASE(cancel_push_only) { test_cancel_one_side(Op::push); }
+
+BOOST_AUTO_TEST_CASE(cancel_pop_only) { test_cancel_one_side(Op::pop); }
