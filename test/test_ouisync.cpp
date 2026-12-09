@@ -72,8 +72,14 @@ Request build_origin_request() {
   return req;
 }
 
+// Fail instead of hanging when the request cannot be served (e.g. when Ouisync
+// peers can't connect to each other).
+static constexpr auto fetch_timeout = 2min;
+
 Response fetch_through_client(const Client &client, Request req, Async yield) {
   boost::beast::tcp_stream stream(client.get_executor());
+  // Applies to all the following operations on `stream` together.
+  stream.expires_after(fetch_timeout);
   unwrap(stream.async_connect(client.get_proxy_endpoint(), yield));
 
   unwrap(http::async_write(stream, req, yield));
