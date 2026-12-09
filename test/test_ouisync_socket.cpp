@@ -195,6 +195,16 @@ BOOST_AUTO_TEST_CASE(test_utp) {
 
     ouisync::init_log();
 
+    // Init Ouisync. As in a real application, the service and the session
+    // outlive the individual connections made through them. In particular they
+    // must stay alive while a closed uTP socket is still finishing its
+    // termination sequence in the background.
+    ouisync::Service service(yield.get_executor());
+    unwrap(service.start(root.string(), nullptr, yield));
+
+    auto session = unwrap(ouisync::Session::connect(root.path(), yield));
+    unwrap(session.bind_network({"quic/127.0.0.1:0"}, yield));
+
     auto request = util::random::printable_ascii(1024 * 1024);
     auto response = util::random::printable_ascii(1024 * 1024);
 
@@ -205,13 +215,6 @@ BOOST_AUTO_TEST_CASE(test_utp) {
     yield.tag("alice").spawn([&, lock = done.lock(),
                               bob_endpoint = bob_endpoint.get_future()](
                                  Async yield) mutable {
-      // Init Ouisync
-      ouisync::Service service(yield.get_executor());
-      unwrap(service.start(root.string(), nullptr, yield));
-
-      auto session = unwrap(ouisync::Session::connect(root.path(), yield));
-      unwrap(session.bind_network({"quic/127.0.0.1:0"}, yield));
-
       // Create uTP socket backed by Ouisync's UDP socket
       auto ouisync_socket = unwrap(
           ouisync_service::OuisyncSocket::open(session, udp::v4(), yield));
@@ -264,11 +267,19 @@ BOOST_AUTO_TEST_CASE(test_utp) {
           unwrap(asio::async_write(utp_socket, asio::buffer(response), yield));
       BOOST_REQUIRE_EQUAL(n, response.size());
 
-      // Wait for the peer to receive the response. Not doing this could lead to
-      // the some data not being received by the peer due to the sending socket
-      // being closed too soon.
-      lock.release();
-      unwrap(done.wait(yield));
+      // Wait for the peer to close the connection. The write above completes
+      // once the data has been handed over to libutp, not when it has been
+      // delivered. asio_utp only drives the socket (processing incoming ACKs,
+      // sending the remaining data, retransmitting) while some operation on it
+      // is pending, so without this read the tail of the response would never
+      // be delivered.
+      //
+      // Note: asio_utp signals the peer closing the connection with
+      // `connection_reset` (not `eof`).
+      std::array<char, 1> tail;
+      auto r = utp_socket.async_read_some(asio::buffer(tail), yield);
+      BOOST_REQUIRE(!r);
+      BOOST_REQUIRE_EQUAL(r.error(), asio::error::connection_reset);
     });
 
     unwrap(done.wait(yield));
