@@ -389,7 +389,7 @@ BOOST_AUTO_TEST_CASE(test_storing_into_and_fetching_from_the_cache__gitlab) {
   TestDir root;
 
   const util::Url url = unwrap(util::Url::from(
-      "https://gitlab.com/ceno-app/ceno-android/-/raw/main/LICENSE"));
+      "https://gitlab.com/ceno-app/ceno-android/-/raw/develop/LICENSE"));
 
   test_storing_into_and_fetching_from_the_cache_case(
       ctx, root, TestCase{std::nullopt, false, {url}});
