@@ -106,7 +106,9 @@ static std::optional<std::vector<char>> decode_b64(std::string in) {
   using namespace boost::beast::detail::base64;
   in = remove_padding(b64_i2p_to_standard(std::move(in)));
   std::vector<char> out;
-  out.resize(decoded_size(in.size()));
+  // `decoded_size` assumes `in.size() % 4 == 0` and rounds down, but with
+  // padding removed the trailing partial group still decodes to 1-2 bytes.
+  out.resize(decoded_size(in.size() + 3));
   auto [size, used] = decode(out.data(), in.data(), in.size());
   if (used != in.size()) {
     return {};
