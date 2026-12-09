@@ -17,9 +17,11 @@
 #include <iostream>
 #include <streambuf>
 
-#ifdef __unix__
+#ifdef __linux__
+#include <csignal>
 #include <linux/prctl.h> /* Definition of PR_* constants */
 #include <sys/prctl.h>
+#include <unistd.h>
 #endif
 
 #ifndef OUINET_WITH_I2PD_EXE
@@ -208,18 +210,40 @@ struct I2pd::InnerExe : I2pd::InnerBase {
   }
 };
 
-// Ensure the process is killed when the main process dies.
+// Process initializer which ensures the i2pd process is terminated when the
+// process that started it dies. Otherwise i2pd would outlive it and keep holding
+// the lock on its data directory and the SAM port.
 // https://github.com/boostorg/process/issues/454
+//
+// Note: the signal is actually sent when the *thread* which started i2pd
+// terminates, not the whole process.
+//
 // TODO: Windows, MacOS (iOS doesn't support child processes)
-#ifdef __unix__
+#ifdef __linux__
 struct ExecHandler {
-  sys::error_code on_exec_setup(bp::posix::default_launcher & /*launcher*/,
-                                const fs::path & /* exe*/,
-                                const char *const * /* argv*/) {
-    (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+  // Captured in the parent, before fork.
+  pid_t parent_pid = ::getpid();
+
+  // Called by Boost.Process in the child process, between `fork` and `exec`.
+  // The parameters are templates because Boost.Process only calls this if the
+  // signature matches exactly, silently skipping it otherwise.
+  template <class Launcher, class Path, class CmdLine>
+  sys::error_code on_exec_setup(Launcher &, const Path &, CmdLine &) {
+    if (::prctl(PR_SET_PDEATHSIG, SIGTERM) == -1) {
+      return sys::error_code(errno, sys::system_category());
+    }
+
+    // If the parent died before the `prctl` call above, the signal won't be
+    // sent, so check for it explicitly.
+    if (::getppid() != parent_pid) {
+      return make_error_code(sys::errc::owner_dead);
+    }
+
     return sys::error_code();
   }
 };
+#else
+struct ExecHandler {};
 #endif
 
 // static
@@ -241,7 +265,8 @@ I2pd::start_exe(fs::path i2pd_binary_path, I2pd::Config config, Async yield) {
                          {},      // stdin
                          stdcout, // stdout
                          stdcerr  // stdcerr
-                     });
+                     },
+                     ExecHandler{});
 
     inner = std::make_unique<InnerExe>(std::move(proc), std::move(stdcout),
                                        std::move(stdcerr), std::move(trace));
