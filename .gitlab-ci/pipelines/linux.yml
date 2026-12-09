@@ -31,10 +31,13 @@ linux / cpp-rust-tests:
   tags:
     - shell+docker
   timeout: 60 minutes
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
     - >
       ./docker/linux.sh
       --target-os linux
+      --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
       --with-i2pd
       --run-cpp-rust-tests
@@ -54,10 +57,13 @@ linux / python-tests:
   timeout: 30 minutes
   tags:
     - shell+docker
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
     - >
       ./docker/linux.sh
       --target-os linux
+      --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
       --with-i2pd
       --run-python-tests
