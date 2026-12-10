@@ -30,7 +30,7 @@ public:
       }
     };
     struct Connect {
-      using Value = std::variant<Sam::Error::Connect, Sam::Error::Invoke>;
+      using Value = std::variant<Sam::Error::Connect, Sam::Error::Stream>;
       Value value;
       friend std::ostream &operator<<(std::ostream &os, const Connect &e) {
         return std::visit(
@@ -42,7 +42,8 @@ public:
       }
     };
     struct Accept {
-      using Value = std::variant<Sam::Error::Connect, Sam::Error::Invoke>;
+      using Value = std::variant<Sam::Error::Connect, Sam::Error::Stream,
+                                 Sam::Error::Invoke>;
       Value value;
       friend std::ostream &operator<<(std::ostream &os, const Accept &e) {
         return std::visit(

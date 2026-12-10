@@ -85,13 +85,8 @@ I2pSession::connect(const I2pAddress &remote_addr, Async yield) {
   if (!sam)
     return error(sam.error());
 
-  // TODO: Validate response is OK
-  auto i_rs =
-      sam->invoke("STREAM CONNECT ID=" + _inner->id.value +
-                      " DESTINATION=" + remote_addr.as_str() + " SILENT=false",
-                  yield);
-  if (!i_rs)
-    return error(i_rs.error());
+  if (auto r = sam->stream_connect(_inner->id, remote_addr, yield); !r)
+    return error(r.error());
 
   return sam->release_socket();
 }
@@ -109,11 +104,8 @@ I2pSession::accept(Async yield) {
   if (!sam)
     return error(sam.error());
 
-  // TODO: Validate response is OK
-  auto i_rs = sam->invoke(
-      "STREAM ACCEPT ID=" + _inner->id.value + " SILENT=false", yield);
-  if (!i_rs)
-    return error(i_rs.error());
+  if (auto r = sam->stream_accept(_inner->id, yield); !r)
+    return error(r.error());
 
   auto l_rs = sam->recv_line(yield);
   if (!l_rs)
