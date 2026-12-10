@@ -144,8 +144,7 @@ BOOST_AUTO_TEST_CASE(test_local) {
     NodeID infohash = util::sha1_digest("hello world");
 
     {
-      auto peers =
-          unwrap(nodes[0]->tracker_announce(infohash, std::nullopt, yield));
+      auto peers = unwrap(nodes[0]->tracker_announce(infohash, yield));
       BOOST_REQUIRE(peers.empty());
     }
 
@@ -170,8 +169,7 @@ BOOST_AUTO_TEST_CASE(test_tracker_cancel) {
     NodeID infohash = util::sha1_digest("hello cancel");
 
     auto announce = [&](size_t i, Async yield) {
-      return nodes[i % nodes.size()]->tracker_announce(infohash, std::nullopt,
-                                                       yield);
+      return nodes[i % nodes.size()]->tracker_announce(infohash, yield);
     };
 
     auto get_peers = [&](size_t i, Async yield) {
@@ -272,8 +270,7 @@ BOOST_AUTO_TEST_CASE(test_ouisync) {
     NodeID infohash = util::sha1_digest("hello world");
 
     {
-      auto peers =
-          unwrap(dht_nodes[0]->tracker_announce(infohash, std::nullopt, yield));
+      auto peers = unwrap(dht_nodes[0]->tracker_announce(infohash, yield));
       BOOST_REQUIRE(peers.empty());
     }
 

@@ -366,7 +366,7 @@ BOOST_DATA_TEST_CASE(test_client_fetch_error_from_dcache,
 
     if (mallory) {
       auto swarm_id = swarm_calc->swarm_id(rq["X-Ouinet-Group"]);
-      mallory->dht.tracker_announce(swarm_id, {}, yield);
+      mallory->dht.tracker_announce(swarm_id, yield);
     }
 
     auto rs = unwrap(timeout(
