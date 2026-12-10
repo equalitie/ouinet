@@ -359,6 +359,11 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
         unwrap(seeder.local_i2p_address(yield)).to_b32(), observer_sam_ep,
         yield);
 
+    // The leecher can only use the tracker once its I2P session exists. Its
+    // tracker client is created right after that.
+    BOOST_TEST_MESSAGE("Waiting for leecher's I2P session");
+    unwrap(leecher.local_i2p_address(yield));
+
     BOOST_TEST_MESSAGE("Leecher fetching from seeder");
 
     {
