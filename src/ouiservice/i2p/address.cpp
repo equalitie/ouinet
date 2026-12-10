@@ -178,6 +178,43 @@ std::optional<B32> B32::from_binary(std::span<unsigned char> bytes) {
   return B32(encode_b32(bytes) += B32::SUFFIX);
 }
 
+std::optional<std::array<unsigned char, B32::BYTE_SIZE>>
+B32::to_binary() const {
+  std::string_view in = value;
+  if (!in.ends_with(SUFFIX))
+    return {};
+  in.remove_suffix(SUFFIX.size());
+
+  // Traditional b32 addresses are 52 characters, the last 4 bits are padding
+  if (in.size() != 52)
+    return {};
+
+  std::array<unsigned char, BYTE_SIZE> out;
+  size_t out_size = 0;
+  uint32_t buffer = 0;
+  int bits = 0;
+
+  for (char c : in) {
+    uint32_t v;
+    if (c >= 'a' && c <= 'z')
+      v = c - 'a';
+    else if (c >= '2' && c <= '7')
+      v = c - '2' + 26;
+    else
+      return {};
+
+    buffer = (buffer << 5) | v;
+    bits += 5;
+
+    if (bits >= 8) {
+      bits -= 8;
+      out[out_size++] = (buffer >> bits) & 0xff;
+    }
+  }
+
+  return out;
+}
+
 const std::string &I2pAddress::as_str() const {
   return visit([](auto &addr) -> auto & { return addr.value; });
 }

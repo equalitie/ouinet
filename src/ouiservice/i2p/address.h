@@ -1,6 +1,7 @@
 #pragma once
 
 #include "api.h"
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -22,6 +23,11 @@ public:
 
     OUINET_I2P_API
     static std::optional<B32> from_binary(std::span<unsigned char>);
+
+    // Inverse of `from_binary`. Fails for extended (b33) addresses which
+    // don't encode a sha256 hash.
+    OUINET_I2P_API
+    std::optional<std::array<unsigned char, BYTE_SIZE>> to_binary() const;
 
     auto operator<=>(const B32 &) const = default;
 
