@@ -11,7 +11,7 @@
 #include "ssl/util.h"
 #include "util/http_client.h"
 #include "util/http_server.h"
-#include "util/i2p.h"
+#include "util/i2p_testnet_setup.h"
 #include "util/random.h"
 #include "util/request_builder.h"
 #include "util/test_dir.h"
@@ -28,9 +28,6 @@ using namespace std::chrono_literals;
 using namespace boost::asio::ip;
 using bittorrent::MockDht;
 using tcp = asio::ip::tcp;
-
-static const std::string_view I2P_TRACKER_ADDR_STR =
-    "z2tfkf4t23gig3nfybnat2qarjl2f7dctcj63khfluqt2fdoikpa.b32.i2p";
 
 template <class Config>
 static Config make_config(const std::vector<std::string> &args) {
@@ -193,15 +190,19 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
   get_logger().set_threshold(DEBUG);
 
   const std::string injector_credentials = "username:password";
-  auto tracker_addr = unwrap(I2pAddress::B32::parse(I2P_TRACKER_ADDR_STR));
   const std::string i2p_fast_tunnel_hop_count = "1";
 
   auto swarms = std::make_shared<MockDht::Swarms>();
 
   run(ctx, [&, test_case = std::move(test_case)](Async yield) {
-    auto i2p_service = create_i2p_service(yield);
-    auto sam_endpoint =
-        unwrap(i2p_service.await_running_state(yield)).sam_endpoint;
+    auto i2p = I2pTestnetSetup::start(root, yield);
+    auto tracker_addr = i2p.tracker.address();
+
+    // Each node uses its own router
+    auto injector_sam_ep = i2p.sam_endpoint(1);
+    auto seeder_sam_ep = i2p.sam_endpoint(2);
+    auto leecher_sam_ep = i2p.sam_endpoint(3);
+    auto observer_sam_ep = i2p.sam_endpoint(4);
 
     BOOST_TEST_MESSAGE("Setting up injector");
 
@@ -213,7 +214,7 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
         injector_credentials,
         "--listen-on-i2p=true"s,
         "--enable-i2p-service-ext"s,
-        util::str(sam_endpoint),
+        util::str(injector_sam_ep),
         "--trace-root=injector",
     };
 
@@ -250,7 +251,7 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
         "--i2p-hops-per-tunnel"s,
         i2p_fast_tunnel_hop_count,
         "--enable-i2p-service-ext"s,
-        util::str(sam_endpoint),
+        util::str(seeder_sam_ep),
         // XXX Bind to random ports to avoid clashes
         "--listen-on-tcp=127.0.0.1:0"s,
         "--front-end-ep=127.0.0.1:0"s,
@@ -280,7 +281,7 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
         "--i2p-bep3-tracker"s,
         tracker_addr.as_str(),
         "--enable-i2p-service-ext"s,
-        util::str(sam_endpoint),
+        util::str(leecher_sam_ep),
         "--cache-http-public-key"s,
         injector.cache_http_public_key(),
         "--injector-tls-cert-file"s,
@@ -355,7 +356,8 @@ void test_storing_into_and_fetching_from_the_cache_case(asio::io_context &ctx,
     wait_for_peer_on_tracker(
         tracker_addr,
         leecher.compute_infohash_for_resource_group(resource_group),
-        unwrap(seeder.local_i2p_address(yield)).to_b32(), sam_endpoint, yield);
+        unwrap(seeder.local_i2p_address(yield)).to_b32(), observer_sam_ep,
+        yield);
 
     BOOST_TEST_MESSAGE("Leecher fetching from seeder");
 
@@ -478,12 +480,12 @@ BOOST_AUTO_TEST_CASE(test_fetching_private_route) {
 
   auto swarms = std::make_shared<MockDht::Swarms>();
 
-  auto tracker_addr = unwrap(I2pAddress::B32::parse(I2P_TRACKER_ADDR_STR));
-
   run(ctx, [&, server = std::move(server)](Async yield) {
-    auto i2p_service = create_i2p_service(yield);
-    auto sam_endpoint =
-        unwrap(i2p_service.await_running_state(yield)).sam_endpoint;
+    auto i2p = I2pTestnetSetup::start(root, yield);
+    auto tracker_addr = i2p.tracker.address();
+
+    auto injector_sam_ep = i2p.sam_endpoint(1);
+    auto client_sam_ep = i2p.sam_endpoint(2);
 
     const std::string injector_credentials = "username:password";
 
@@ -499,7 +501,7 @@ BOOST_AUTO_TEST_CASE(test_fetching_private_route) {
             "--allow-private-targets",
             "--listen-on-i2p=true"s,
             "--enable-i2p-service-ext"s,
-            util::str(sam_endpoint),
+            util::str(injector_sam_ep),
             "--trace-root=injector",
         }),
         ctx, std::make_shared<MockDht>("injector", ctx.get_executor(), swarms));
@@ -523,7 +525,7 @@ BOOST_AUTO_TEST_CASE(test_fetching_private_route) {
             "--injector-tls-cert-file"s,
             injector.tls_cert_file().string(),
             "--enable-i2p-service-ext"s,
-            util::str(sam_endpoint),
+            util::str(client_sam_ep),
             "--disable-origin-access"s,
             // Bind to random ports to avoid clashes
             "--listen-on-tcp=127.0.0.1:0"s,

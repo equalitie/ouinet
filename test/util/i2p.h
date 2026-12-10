@@ -1,5 +1,6 @@
 #pragma once
 
+#include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/test/unit_test.hpp>
 
@@ -15,29 +16,34 @@
 
 namespace ouinet {
 
-I2pService create_i2p_service(Async yield) {
+// Path to the `i2pd` executable built by this project.
+inline fs::path i2pd_exe_path() {
 #if defined(_WIN32) || defined(MINGW)
   const char *i2pd_exe = "i2pd.exe";
 #else
   const char *i2pd_exe = "i2pd";
 #endif
-  auto test_path =
-      fs::path(boost::unit_test::framework::master_test_suite().argv[0]);
-  auto test_dir = test_path.parent_path();
-  auto build_dir = test_dir.parent_path();
-  auto i2pd_exe_path = build_dir / i2pd_exe;
+  // Tests are in the `test` subdirectory of the build directory. Canonical so
+  // this also works when started as e.g. `./test_i2p_fetch`.
+  auto test_path = fs::canonical(
+      fs::path(boost::unit_test::framework::master_test_suite().argv[0]));
+  return test_path.parent_path().parent_path() / i2pd_exe;
+}
+
+I2pService create_i2p_service(Async yield) {
   // Use the same i2pd datadir for all tests in hopes it'll help with
   // "reseeding".
   auto i2pd_data_dir = TestDir(TestDir::tests_root() / "i2pd.test.data");
 
-  BOOST_TEST_MESSAGE("The `i2pd` executable path is set to " << i2pd_exe_path);
+  BOOST_TEST_MESSAGE("The `i2pd` executable path is set to "
+                     << i2pd_exe_path());
   BOOST_TEST_MESSAGE("The `i2pd` data directory is set to  "
                      << i2pd_data_dir.path());
 
   auto i2p_service_config =
       I2pService::Config{I2pService::ConfigExternal{Sam::default_endpoint()},
                          I2pService::ConfigI2pdExe{
-                             i2pd_exe_path,
+                             i2pd_exe_path(),
                              i2pd_data_dir.path() // datadir
                          },
                          I2pService::ConfigI2pdLib{
