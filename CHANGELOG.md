@@ -8,10 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Adds `--ouisync-transport` option to both client and injector which
+enables ouisync as the underlying transport for all UDP traffic. !222
+
 ### Changed
 
 - Minor adjustments to README and added security audit doc to repo. !245
 - Expose i2pd exe as artifact from docker build. !245
+- Enable by default`with-i2pd` and `with-ouisync` options when building
+Ouinet in the CI for Android, Windows and Docker. !247
 
 ### Fixed
 
