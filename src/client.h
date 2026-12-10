@@ -60,8 +60,6 @@ public:
 
   ClientConfig const &config() const;
 
-  std::shared_ptr<bittorrent::DhtBase> get_dht() const;
-
   bittorrent::NodeID
   compute_infohash_for_resource_group(std::string_view group) const;
 

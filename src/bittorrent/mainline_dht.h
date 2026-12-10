@@ -91,8 +91,6 @@ public:
 
   void wait_all_ready(Async) override;
 
-  void stop() override;
-
   bool is_peer_allowed(const UdpEndpoint &) const override;
   void set_peer_filter(PeerFilter);
 
