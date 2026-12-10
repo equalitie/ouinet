@@ -17,7 +17,7 @@ class Async;
 // It implements just the subset of the zzzot/opentracker HTTP API which
 // `I2pTrackerClient` uses: announces to "/a" with the announcing peer's
 // destination in the `ip` parameter, `event=stopped` and compact responses.
-// Peers never expire.
+// It also serves a plain text status page on "/". Peers never expire.
 class I2pTrackerServer {
 public:
   // Creates an I2P session through the SAM bridge at `sam_endpoint` and starts

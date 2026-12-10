@@ -4,6 +4,7 @@
 #include "logger.h"
 #include "task.h"
 #include "util/async.h"
+#include "util/str.h"
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/url/parse.hpp>
@@ -49,6 +50,20 @@ struct I2pTrackerServer::Impl {
   using Request = http::request<http::empty_body>;
   using Response = http::response<http::string_body>;
 
+  // Plain text summary of the swarms, like the status page of real trackers.
+  Response status(const Request &req) const {
+    size_t peer_count = 0;
+    for (auto &[info_hash, swarm] : swarms)
+      peer_count += swarm.size();
+
+    Response res{http::status::ok, req.version()};
+    res.set(http::field::content_type, "text/plain");
+    res.body() = util::str("swarms: ", swarms.size(), "\npeers: ", peer_count,
+                           "\n");
+    res.prepare_payload();
+    return res;
+  }
+
   Response handle(const Request &req) {
     auto bad_request = [&](std::string_view reason) {
       LOG_DEBUG("I2pTrackerServer: Bad request (", reason, "): ",
@@ -62,6 +77,8 @@ struct I2pTrackerServer::Impl {
     auto url = boost::urls::parse_origin_form(req.target());
     if (!url)
       return bad_request("invalid target");
+    if (url->path() == "/")
+      return status(req);
     if (url->path() != "/a")
       return bad_request("unknown path");
 

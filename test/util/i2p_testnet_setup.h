@@ -5,6 +5,7 @@
 #include "i2p_testnet.h"
 #include "i2p_tracker_server.h"
 #include "namespaces.h"
+#include "ouiservice/i2p/session.h"
 #include "test_dir.h"
 #include "unwrap.h"
 #include "util/async.h"
@@ -53,6 +54,22 @@ struct I2pTestnetSetup {
   asio::ip::tcp::endpoint sam_endpoint(size_t router) const {
     BOOST_REQUIRE_NE(router, TRACKER_ROUTER);
     return testnet.sam_endpoint(router);
+  }
+
+  // Creates an I2P session on the given router. Retries because session
+  // creation fails while the router doesn't have enough tunnels yet.
+  I2pSession create_session(size_t router, Async yield) const {
+    using namespace std::chrono;
+
+    for (int attempt = 0; attempt < 60; ++attempt) {
+      if (auto session = I2pSession::create(sam_endpoint(router), yield))
+        return std::move(*session);
+
+      async_sleep(2s, yield);
+    }
+
+    BOOST_FAIL("Failed to create I2P session on router " << router);
+    std::unreachable();
   }
 };
 
