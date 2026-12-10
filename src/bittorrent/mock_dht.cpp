@@ -104,6 +104,4 @@ bool MockDht::is_bootstrapped() const { return true; }
 
 void MockDht::wait_all_ready(Async) {}
 
-void MockDht::stop() {}
-
 } // namespace ouinet::bittorrent

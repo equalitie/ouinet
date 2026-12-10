@@ -46,8 +46,6 @@ public:
 
   virtual void wait_all_ready(Async) = 0;
 
-  virtual void stop() = 0;
-
   virtual bool is_peer_allowed(const UdpEndpoint &) const = 0;
 };
 

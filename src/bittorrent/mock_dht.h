@@ -48,8 +48,6 @@ public:
 
   void wait_all_ready(Async) override;
 
-  void stop() override;
-
   // Normal DHT wouldn't allow localhost endpoints.
   bool is_peer_allowed(const UdpEndpoint &) const override { return true; }
 

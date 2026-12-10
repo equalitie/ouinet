@@ -69,10 +69,7 @@ public:
 
   void stop() {
     _shutdown_signal();
-    if (_bt_dht) {
-      _bt_dht->stop();
-      _bt_dht = nullptr;
-    }
+    _bt_dht = nullptr;
   }
 
 private:
