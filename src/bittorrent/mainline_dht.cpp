@@ -2304,7 +2304,10 @@ MainlineDht::MainlineDht(const AsioExecutor &exec, metrics::MainlineDht metrics,
       _bootstrap_config(std::move(bootstrap_config)),
       _metrics(std::move(metrics)), _trace(std::move(trace)) {}
 
-MainlineDht::~MainlineDht() { _cancel(); }
+MainlineDht::~MainlineDht() {
+  _cancel();
+  _nodes.clear();
+}
 
 metrics::DhtNode metrics_dht_node_for(metrics::MainlineDht &metrics,
                                       const asio::ip::address &addr) {
@@ -2341,11 +2344,6 @@ bool MainlineDht::all_ready() const {
       return false;
   }
   return true;
-}
-
-void MainlineDht::stop() {
-  _cancel();
-  _nodes.clear();
 }
 
 Promise<asio::ip::udp::endpoint>::Future

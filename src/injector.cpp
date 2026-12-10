@@ -1155,10 +1155,12 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
 }
 
 void Injector::stop() {
-  if (_dht) {
-    _dht->stop();
-    _dht = nullptr;
+  // Destroy the announcer first: its loop holds a strong reference to the DHT
+  // while waiting for it, which would keep the DHT alive (and running).
+  if (_inner) {
+    _inner->_bep5_announcer = nullptr;
   }
+  _dht = nullptr;
   _cancel();
   _cancel = Cancel();
 }

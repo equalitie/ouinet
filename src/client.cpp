@@ -183,10 +183,7 @@ public:
       _injector_utp.reset();
     if (_injector_i2p)
       _injector_i2p.reset();
-    if (_bt_dht) {
-      _bt_dht->stop();
-      _bt_dht = nullptr;
-    }
+    _bt_dht = nullptr;
 
     if (_ouisync) {
       _ouisync->stop();
@@ -2884,8 +2881,6 @@ fs::path Client::get_or_gen_ca_root_cert(const string repo_root,
 }
 
 const ClientConfig &Client::config() const { return _state->_config; }
-
-std::shared_ptr<bt::DhtBase> Client::get_dht() const { return _state->_bt_dht; }
 
 std::shared_ptr<SwarmCalculator> Client::swarm_calculator() const {
   return _state->_swarm_calculator;
