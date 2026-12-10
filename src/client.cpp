@@ -1,4 +1,7 @@
 #include <boost/asio/connect.hpp>
+#include <boost/asio/error.hpp>
+#include <boost/asio/ip/address_v4.hpp>
+#include <boost/asio/ip/address_v6.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/asio/ssl/stream.hpp>
@@ -40,7 +43,7 @@
 #include "ssl/util.h"
 #include "swarm_calculator.h"
 #include "util.h"
-#include "util/storing_reader.h"
+#include "util/condition_variable.h"
 
 #include "ouiservice.h"
 #include "ouiservice/bep5/client.h"
@@ -65,6 +68,7 @@
 
 #include "logger.h"
 #include "task.h"
+#include "util/storing_reader.h"
 #include "util/wait_condition.h"
 
 using namespace std;
@@ -107,7 +111,8 @@ public:
         ,
         _ssl_certificate_cache(1000), _cache_starting{get_executor()},
         _front_end(_config), _origin_pools(OriginPools()),
-        inj_ctx{asio::ssl::context::tls_client}, _trace(_config.trace_root()),
+        inj_ctx{asio::ssl::context::tls_client},
+        _udp_sockets_cv(ctx.get_executor()), _trace(_config.trace_root()),
         _bt_dht_builder(std::move(dht_builder)), _bt_dht_wc(_ctx),
         _multi_utp_server_wc(_ctx),
         _metrics(
@@ -137,9 +142,13 @@ public:
       enable_metrics();
     }
 
-    if (auto config = _config.ouisync_cache_config()) {
-      _ouisync.emplace(_config.repo_root() / "ouisync",
-                       config->page_index_token);
+    // Only setup ouisync if it's being used as cache and/or as network
+    // transport.
+    if (!_config.ouisync_config().page_index_token.empty() ||
+        _config.ouisync_config().transport) {
+      _ouisync.emplace(ctx.get_executor(), _config.repo_root() / "ouisync",
+                       _config.ouisync_config().page_index_token,
+                       _config.ouisync_config().udp_endpoints);
     }
   }
 
@@ -184,9 +193,7 @@ public:
       _ouisync.reset();
     }
 
-    if (_udp_multiplexer) {
-      _udp_multiplexer.reset();
-    }
+    _udp_sockets.reset();
 
     _origin_pools = {};
   }
@@ -236,17 +243,6 @@ public:
 
   [[nodiscard]]
   std::expected<void, sys::error_code> setup_cache(Async);
-
-  const asio_utp::udp_multiplexer &common_udp_multiplexer() {
-    if (_udp_multiplexer)
-      return *_udp_multiplexer;
-
-    _udp_multiplexer =
-        create_udp_multiplexer(_ctx, _config.repo_root() / "last_used_udp_port",
-                               _config.udp_mux_port());
-
-    return *_udp_multiplexer;
-  }
 
   [[nodiscard]]
   std::expected<std::shared_ptr<bt::DhtBase>, sys::error_code>
@@ -305,25 +301,25 @@ public:
     //
     // But, for the majority of cases, this may still be a reasonable bet.
 
-    asio_utp::udp_multiplexer m = common_udp_multiplexer();
-
     auto cache_control = _shutdown_signal.connect([&] { bt_dht.reset(); });
 
     _upnps_ptr = std::make_shared<
         std::map<asio::ip::udp::endpoint, unique_ptr<UPnPUpdater>>>();
 
-    auto local_ep = m.local_endpoint();
+    for (auto socket : get_udp_sockets(yield)) {
+      yield.spawn([bt_dht, upnps = _upnps_ptr,
+                   socket = std::move(socket)](auto yield) mutable {
+        auto local_ep = socket.local_endpoint();
+        auto ext_ep = bt_dht->add_endpoint(std::move(socket)).wait(yield);
 
-    yield.spawn([bt_dht, local_ep, m = std::move(m), upnps = _upnps_ptr,
-                 upnp_enabled = _config.is_upnp_enabled()](auto y) mutable {
-      auto ext_ep = bt_dht->add_endpoint(std::move(m)).wait(y);
-      if (!ext_ep)
-        return;
-      if (!upnp_enabled)
-        return;
+        if (!ext_ep) {
+          return;
+        }
 
-      State::setup_upnp(y.get_executor(), ext_ep->port(), local_ep, upnps);
-    });
+        State::setup_upnp(yield.get_executor(), ext_ep->port(), local_ep,
+                          upnps);
+      });
+    }
 
     _bt_dht = std::move(bt_dht);
     return _bt_dht;
@@ -586,9 +582,7 @@ private:
     auto lock = _multi_utp_server_wc.lock();
 
     _multi_utp_server = make_unique<ouiservice::MultiUtpServer>(
-        _ctx.get_executor(),
-        std::vector<asio_utp::udp_multiplexer>{common_udp_multiplexer()},
-        nullptr, _trace);
+        _ctx.get_executor(), get_udp_sockets(yield), nullptr, _trace);
 
     yield.tag("accept_utp").spawn([&](Async yield) mutable {
       auto slot =
@@ -667,6 +661,42 @@ private:
     return injector->get();
   }
 
+  const std::vector<asio_utp::udp_multiplexer> &get_udp_sockets(Async yield) {
+    while (!_udp_sockets) {
+      _udp_sockets_cv.wait(yield).value();
+    }
+
+    return _udp_sockets.value();
+  }
+
+  void create_udp_sockets(Async yield) {
+    std::vector<asio_utp::udp_multiplexer> sockets;
+
+    if (_config.ouisync_config().transport) {
+      assert(_ouisync);
+
+      auto ouisync_sockets = _ouisync->open_network_sockets(yield);
+      if (ouisync_sockets) {
+        for (auto &ouisync_socket : *ouisync_sockets) {
+          asio_utp::udp_multiplexer socket(yield.get_executor());
+          socket.bind(std::make_unique<ouisync_service::OuisyncSocket>(
+              std::move(ouisync_socket)));
+          sockets.push_back(std::move(socket));
+        }
+      } else {
+        LOG_ERROR(yield,
+                  " Failed to open Ouisync sockets: ", ouisync_sockets.error());
+      }
+    } else {
+      sockets.push_back(create_udp_multiplexer(
+          _ctx.get_executor(), _config.repo_root() / "last_used_udp_port",
+          _config.udp_mux_port()));
+    }
+
+    _udp_sockets = std::move(sockets);
+    _udp_sockets_cv.notify();
+  }
+
 private:
   // The newest protocol version number seen in a trusted exchange
   // (i.e. from an injector exchange or injector-signed cached content).
@@ -699,8 +729,8 @@ private:
 
   asio::ssl::context inj_ctx;
 
-  boost::optional<asio::ip::udp::endpoint> _local_utp_endpoint;
-  boost::optional<asio_utp::udp_multiplexer> _udp_multiplexer;
+  std::optional<std::vector<asio_utp::udp_multiplexer>> _udp_sockets;
+  ConditionVariable _udp_sockets_cv;
 
   Trace _trace;
   std::optional<Client::MockDhtBuilder> _bt_dht_builder;
@@ -1001,10 +1031,9 @@ std::expected<ClientFrontEnd::Response, sys::error_code>
 Client::State::fetch_fresh_from_front_end(const Request &rq, Async yield) {
   auto slot = _shutdown_signal.connect([&] { yield.cancel(); });
 
-  boost::optional<ClientFrontEnd::UdpEndpoint> local_ep;
-
-  if (_udp_multiplexer) {
-    local_ep = _udp_multiplexer->local_endpoint();
+  std::vector<ClientFrontEnd::UdpEndpoint> local_eps;
+  for (const auto &socket : get_udp_sockets(yield)) {
+    local_eps.push_back(socket.local_endpoint());
   }
 
   class MetricsController : public ClientFrontEndMetricsController {
@@ -1044,7 +1073,7 @@ Client::State::fetch_fresh_from_front_end(const Request &rq, Async yield) {
 
   auto res = _front_end.serve(
       _config, rq, get_state(), _cache.get(), bep5_client, *_ca_certificate,
-      local_ep, _upnps_ptr, _bt_dht.get(), metrics_controller,
+      local_eps, _upnps_ptr, _bt_dht.get(), metrics_controller,
       _proxy_endpoint_address, _frontend_endpoint,
       _frontend_unix_socket_endpoint, yield.tag("serve_frontend"));
 
@@ -2159,9 +2188,7 @@ std::expected<void, sys::error_code> Client::State::setup_cache(Async yield) {
   if (auto r =
           _config.cache_static_content_path().empty()
               ? cache::Client::build(
-                    std::vector<asio_utp::udp_multiplexer>{
-                        common_udp_multiplexer()},
-                    *_config.cache_http_pub_key(),
+                    get_udp_sockets(yield), *_config.cache_http_pub_key(),
                     _config.repo_root() /
                         "bep5_http" // TODO gives this a more inclusive name
                                     // covering bothe bep5 and bep3 caches
@@ -2169,9 +2196,7 @@ std::expected<void, sys::error_code> Client::State::setup_cache(Async yield) {
                     _config.max_cached_age(),
                     _config.is_local_peer_discovery_enabled(), yield)
               : cache::Client::build(
-                    std::vector<asio_utp::udp_multiplexer>{
-                        common_udp_multiplexer()},
-                    *_config.cache_http_pub_key(),
+                    get_udp_sockets(yield), *_config.cache_http_pub_key(),
                     _config.repo_root() / "bep5_http", _config.max_cached_age(),
                     _config.is_local_peer_discovery_enabled(),
                     _config.cache_static_path(),
@@ -2514,6 +2539,10 @@ void Client::State::start_ouinet() {
                    });
   }
 
+  task::spawn_detached(_ctx, [this](asio::yield_context y) {
+    create_udp_sockets(Async(y, _shutdown_signal, _trace));
+  });
+
   task::spawn_detached(_ctx, [this, self = shared_from_this(),
                               acceptor = std::move(proxy_acceptor)](
                                  asio::yield_context yield) mutable {
@@ -2739,10 +2768,14 @@ void Client::State::setup_injectors() {
                 return maybe_wrap_tls(std::move(tcp_client));
               },
               [&](const Endpoint::Utp &ep) -> R {
-                asio_utp::udp_multiplexer m = common_udp_multiplexer();
+                auto udp_sockets = get_udp_sockets(yield);
+                if (udp_sockets.empty()) {
+                  return std::unexpected(asio::error::network_down);
+                }
 
+                // TODO: use all sockets?
                 auto utp_client = make_unique<ouiservice::UtpOuiServiceClient>(
-                    _ctx.get_executor(), std::move(m), ep.value);
+                    _ctx.get_executor(), *udp_sockets.begin(), ep.value);
 
                 if (!utp_client->verify_remote_endpoint()) {
                   return std::unexpected(asio::error::invalid_argument);

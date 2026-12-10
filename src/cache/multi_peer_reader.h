@@ -1,7 +1,5 @@
 #pragma once
 
-#include "../namespaces.h"
-#include "../response_reader.h"
 #include "../session.h"
 #include "../util/trace.h"
 #include "dht_lookup.h"
@@ -31,7 +29,7 @@ public:
   MultiPeerReader(AsioExecutor ex, ResourceId, CryptoStreamKey,
                   sign::PublicKey cache_pk,
                   std::set<asio::ip::udp::endpoint> lan_peers,
-                  std::vector<asio_utp::udp_multiplexer> udp_multiplexers,
+                  std::vector<asio_utp::udp_multiplexer> sockets,
                   std::shared_ptr<unsigned> newest_proto_seen, Trace);
 
   // Use this to include peers on the Internet.

@@ -45,8 +45,7 @@ using Request = http::request<http::string_body>;
 using Response = http::response<http::string_body>;
 
 const util::Url test_url =
-    util::Url::from(
-        "https://gitlab.com/ceno-app/ceno-android/-/raw/main/LICENSE")
+    util::Url::from("https://gitlab.com/equalitie/ouinet/-/raw/main/LICENSE")
         .value();
 
 Request build_cache_request(util::Url url, Route route, std::string group) {
@@ -73,8 +72,14 @@ Request build_origin_request() {
   return req;
 }
 
+// Fail instead of hanging when the request cannot be served (e.g. when Ouisync
+// peers can't connect to each other).
+static constexpr auto fetch_timeout = 2min;
+
 Response fetch_through_client(const Client &client, Request req, Async yield) {
   boost::beast::tcp_stream stream(client.get_executor());
+  // Applies to all the following operations on `stream` together.
+  stream.expires_after(fetch_timeout);
   unwrap(stream.async_connect(client.get_proxy_endpoint(), yield));
 
   unwrap(http::async_write(stream, req, yield));
@@ -180,6 +185,7 @@ BOOST_AUTO_TEST_CASE(test_fetching_from_ouisync) {
                 root.make_subdir("injector").string(),
                 "--credentials"s,
                 injector_credentials,
+                "--listen-on-utp-tls=127.0.0.1:0",
                 "--trace-root=injector",
             }),
             ctx,

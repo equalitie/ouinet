@@ -25,7 +25,7 @@ option(WITH_TEST "Compile tests" ON)
 #       https://github.com/boostorg/coroutine/issues/30#issuecomment-325574878
 option(WITH_ASAN "Build with Address sanitizer" OFF)
 
-option(WITH_OUISYNC "Build with Ouisync" OFF)
+option(WITH_OUISYNC "Build with Ouisync" ON)
 if (APPLE)
     # iOS does not support spawning child processes, WITH_I2PD_LIB is a TODO
     # macOS is a TODO
@@ -120,7 +120,15 @@ option(ASIO_UTP_DEBUG_LOGGING          "" OFF)
 option(UTP_DEBUG_LOGGING               "" OFF)
 
 set(ASIO_UTP_SEPARATE_ASIO_COMPILATION ON)
-add_subdirectory(./modules/asio-utp)
+if (ASIO_UTP_SRC_DIR)
+    # Use this to debug with local asio-utp sources
+    add_subdirectory(
+        ${ASIO_UTP_SRC_DIR}
+        "${CMAKE_BINARY_DIR}/modules/asio-utp"
+    )
+else()
+    add_subdirectory(./modules/asio-utp)
+endif()
 target_link_libraries(asio_utp PUBLIC ouinet_asio)
 
 set_target_properties(asio_utp PROPERTIES
@@ -180,9 +188,8 @@ function(ouinet_setup)
 
     list(APPEND ARG_DEFS BOOST_ASIO_SEPARATE_COMPILATION)
 
-    if (WITH_OUISYNC)
-        list(APPEND ARG_DEFS WITH_OUISYNC)
-    endif()
+    get_target_property(ASIO_UTP_INCLUDE_DIRECTORIES asio_utp INCLUDE_DIRECTORIES)
+    get_target_property(CPP_UPNP_INCLUDE_DIRECTORIES cpp_upnp INCLUDE_DIRECTORIES)
 
     target_compile_definitions(${ARG_TARGET} PRIVATE ${ARG_DEFS})
     target_compile_options(${ARG_TARGET} PRIVATE -std=c++23)
@@ -192,8 +199,8 @@ function(ouinet_setup)
     target_include_directories(${ARG_TARGET} PUBLIC
         ${OUINET_ROOT_DIR}/src
         ${OUINET_ROOT_DIR}/rust
-        ${OUINET_ROOT_DIR}/modules/asio-utp/include
-        ${OUINET_ROOT_DIR}/modules/cpp-upnp/include
+        ${ASIO_UTP_INCLUDE_DIRECTORIES}
+        ${CPP_UPNP_INCLUDE_DIRECTORIES}
         ${BUILT_BOOST_INCLUDE_DIR}
         ${OPENSSL_INCLUDE_DIR}
         ${ARG_INCS})
@@ -216,13 +223,17 @@ file(GLOB ouinet_common_sources
     "./src/connect_to_host.cpp"
     "./src/response_part.cpp"
     "./src/util.cpp"
+    "./src/util/atomic_dir.cpp"
     "./src/util/atomic_file.cpp"
     "./src/util/sign.cpp"
     "./src/util/file_io.cpp"
+    "./src/util/temp_dir.cpp"
     "./src/util/temp_file.cpp"
     "./src/util/scrypt.cpp"
     "./src/util/url.cpp"
+    "./src/cache/hash_list.cpp"
     "./src/cache/http_sign.cpp"
+    "./src/cache/http_store.cpp"
     "./src/cache/chain_hasher.cpp"
     "./src/cache/signed_head.cpp"
     "./src/ssl/ca_certificate.cpp"
@@ -307,17 +318,13 @@ file(GLOB client_sources
     "./src/cache/announcer.cpp"
     "./src/cache/client.cpp"
     "./src/cache/dht_groups.cpp"
-    "./src/cache/hash_list.cpp"
-    "./src/cache/http_store.cpp"
     "./src/cache/local_peer_discovery.cpp"
-    "./src/util/storing_reader.cpp"
     "./src/cache/multi_peer_reader.cpp"
     "./src/cache/multi_peer_reader_error.cpp"
     "./src/cache/resource_key.cpp"
-    "./src/util/atomic_dir.cpp"
-    "./src/util/temp_dir.cpp"
-    "./src/request.cpp"
     "./src/peer_message.cpp"
+    "./src/request.cpp"
+    "./src/util/storing_reader.cpp"
     ${VERSION_CPP}
 )
 
@@ -376,12 +383,13 @@ if (NOT ANDROID AND NOT IOS)
         "./src/injector_config.cpp"
         "./src/http_logger.cpp"
     )
-    
+
     add_library(ouinet_injector SHARED ${injector_sources})
     ouinet_setup(TARGET ouinet_injector
         LINK
             ouinet_rs
             ouinet_common
+            ouinet_ouisync
             ouinet_i2p
             ouinet_asio
             asio_utp
@@ -395,6 +403,7 @@ if (NOT ANDROID AND NOT IOS)
         DEFS
             OUINET_API_INJECTOR_EXPORT
             OUINET_API_I2P_LOCAL
+            OUINET_API_OUISYNC_LOCAL
     )
 
     add_executable(injector "./src/injector_main.cpp")

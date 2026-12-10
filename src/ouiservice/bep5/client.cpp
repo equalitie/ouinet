@@ -1,4 +1,7 @@
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/functional/hash.hpp>
+#include <optional>
+#include <ranges>
 
 #include "../../async_sleep.h"
 #include "../../bittorrent/bep5_announcer.h"
@@ -16,7 +19,6 @@
 #include "../tls.h"
 #include "../utp.h"
 #include "client.h"
-#include <boost/asio/experimental/channel.hpp>
 
 // It is ok to have many of these as a resort if injectors are not reachable,
 // as long as they are fresh in the DHT.
@@ -47,18 +49,15 @@ static bool same_ipv(const udp::endpoint &ep1, const udp::endpoint &ep2) {
   return ep1.address().is_v4() == ep2.address().is_v4();
 }
 
-static boost::optional<asio_utp::udp_multiplexer>
-choose_multiplexer_for(bt::DhtBase &dht, const udp::endpoint &ep) {
-  auto ms = dht.udp_multiplexers();
-
-  for (auto &m : ms) {
-    if (!same_ipv(ep, m.local_endpoint()))
-      continue;
-
-    return m;
+static std::optional<asio_utp::udp_multiplexer>
+choose_multiplexer_for(const bt::DhtBase &dht, const udp::endpoint &ep) {
+  for (auto &socket : dht.sockets()) {
+    if (same_ipv(ep, socket.local_endpoint())) {
+      return std::move(socket);
+    }
   }
 
-  return boost::none;
+  return std::nullopt;
 }
 
 constexpr std::chrono::duration ERROR_WAIT_DURATION = 1s;
@@ -148,11 +147,11 @@ private:
 
       add_peers(std::move(*endpoints));
 
-      // If no peers were added then we're still not ready
-      if (_peers.empty())
-        continue;
+      // Only mark this as success if valid peers were found.
+      if (!_peers.empty()) {
+        _last_success_time = std::chrono::steady_clock::now();
+      }
 
-      _last_success_time = std::chrono::steady_clock::now();
       _wait_condition_locks.clear();
 
       async_sleep(SUCCESS_WAIT_DURATION, yield);

@@ -40,12 +40,15 @@ class ConditionVariable {
 public:
   ConditionVariable(const AsioExecutor &);
 
+  ConditionVariable(ConditionVariable &&) = default;
+  ConditionVariable &operator=(ConditionVariable &&) = default;
+
   ConditionVariable(const ConditionVariable &) = delete;
   ConditionVariable &operator=(const ConditionVariable &) = delete;
 
   ~ConditionVariable();
 
-  AsioExecutor get_executor() { return _exec; }
+  const AsioExecutor &get_executor() { return _exec; }
 
   void
   notify(const boost::system::error_code &ec = boost::system::error_code());

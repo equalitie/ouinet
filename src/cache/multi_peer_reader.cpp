@@ -1,9 +1,10 @@
 #include <asio_utp.hpp>
+#include <boost/asio/spawn.hpp>
+#include <chrono>
+#include <optional>
+#include <random>
 
 #include "multi_peer_reader.h"
-
-#include "ouiservice/i2p/session.h"
-#include "ouiservice/i2p/tracker_lookup.h"
 
 #include "../async_sleep.h"
 #include "../constants.h"
@@ -21,14 +22,9 @@
 #include "../util/watch_dog.h"
 #include "http_sign.h"
 #include "multi_peer_reader_error.h"
+#include "ouiservice/i2p/session.h"
+#include "ouiservice/i2p/tracker_lookup.h"
 #include "signed_head.h"
-
-#include <boost/asio/error.hpp>
-#include <boost/asio/spawn.hpp>
-#include <chrono>
-#include <expected>
-#include <optional>
-#include <random>
 
 using namespace std;
 using namespace ouinet;
@@ -58,12 +54,12 @@ static bool same_ipv(const udp::endpoint &ep1, const udp::endpoint &ep2) {
   return ep1.address().is_v4() == ep2.address().is_v4();
 }
 
-static std::optional<asio_utp::udp_multiplexer> choose_multiplexer_for(
-    AsioExecutor exec, const udp::endpoint &ep,
-    const std::vector<asio_utp::udp_multiplexer> &udp_multiplexers) {
-  for (auto &m : udp_multiplexers) {
-    if (same_ipv(ep, m.local_endpoint())) {
-      return m;
+static std::optional<asio_utp::udp_multiplexer>
+choose_multiplexer_for(AsioExecutor exec, const udp::endpoint &ep,
+                       const std::vector<asio_utp::udp_multiplexer> &sockets) {
+  for (const auto &socket : sockets) {
+    if (same_ipv(ep, socket.local_endpoint())) {
+      return socket;
     }
   }
 
@@ -73,13 +69,12 @@ static std::optional<asio_utp::udp_multiplexer> choose_multiplexer_for(
 // TODO: For I2P peers, use i2p_client->connect() instead,
 // which also returns a GenericStream.
 static std::expected<GenericStream, sys::error_code>
-connect(udp::endpoint ep,
-        const std::vector<asio_utp::udp_multiplexer> &udp_multiplexers,
+connect(udp::endpoint ep, const std::vector<asio_utp::udp_multiplexer> &sockets,
         Async yield) {
   sys::error_code ec;
   auto exec = yield.get_executor();
 
-  auto opt_m = choose_multiplexer_for(exec, ep, udp_multiplexers);
+  auto opt_m = choose_multiplexer_for(exec, ep, sockets);
 
 #ifdef __APPLE__
   if (!opt_m) {
@@ -398,8 +393,7 @@ struct MultiPeerReader::PreFetch {
 
 class MultiPeerReader::Peers {
 public:
-  Peers(AsioExecutor exec,
-        std::vector<asio_utp::udp_multiplexer> udp_multiplexers,
+  Peers(AsioExecutor exec, std::vector<asio_utp::udp_multiplexer> sockets,
         set<udp::endpoint> wan_my_eps, set<udp::endpoint> lan_peer_eps,
         sign::PublicKey cache_pk, const ResourceId &resource_id,
         const CryptoStreamKey &resource_key,
@@ -407,8 +401,7 @@ public:
         std::shared_ptr<unsigned> newest_proto_seen, Trace trace)
       : _exec(exec), _cv(_exec), _cache_pk(std::move(cache_pk)),
         _lan_peer_eps(std::move(lan_peer_eps)),
-        _udp_multiplexers(std::move(udp_multiplexers)),
-        _wan_my_eps(std::move(wan_my_eps)),
+        _udp_sockets(std::move(sockets)), _wan_my_eps(std::move(wan_my_eps)),
         _resource_id(std::move(resource_id)), _resource_key(resource_key),
         _dht_lookup(std::move(peer_lookup)),
         _newest_proto_seen(std::move(newest_proto_seen)),
@@ -474,12 +467,11 @@ public:
         });
   }
 
-  Peers(AsioExecutor exec,
-        std::vector<asio_utp::udp_multiplexer> udp_multiplexers,
+  Peers(AsioExecutor exec, std::vector<asio_utp::udp_multiplexer> sockets,
         set<udp::endpoint> lan_peer_eps, sign::PublicKey cache_pk,
         const ResourceId &resource_id, const CryptoStreamKey &resource_key,
         std::shared_ptr<unsigned> newest_proto_seen, Trace trace)
-      : Peers(exec, std::move(udp_multiplexers), {}, std::move(lan_peer_eps),
+      : Peers(exec, std::move(sockets), {}, std::move(lan_peer_eps),
               std::move(cache_pk), resource_id, resource_key, nullptr,
               std::move(newest_proto_seen), std::move(trace)) {}
 
@@ -601,14 +593,14 @@ public:
 
     spawn_detached(
         _exec, _lifetime_cancel, peer_trace,
-        [this, ep, peer, udp_multiplexers = _udp_multiplexers,
+        [this, ep, peer,
          newest_proto_seen = _newest_proto_seen](Async yield) mutable {
           LOG_DEBUG(yield, " Fetching hash list");
 
           auto result = timeout(
               MultiPeerReader::BEP5_HASH_LIST_TIMEOUT,
               [&](Async yield) -> std::expected<void, sys::error_code> {
-                auto con = connect(ep, udp_multiplexers, yield);
+                auto con = connect(ep, _udp_sockets, yield);
 
                 if (!con) {
                   return std::unexpected(con.error());
@@ -742,7 +734,7 @@ private:
 
   sign::PublicKey _cache_pk;
   std::set<asio::ip::udp::endpoint> _lan_peer_eps;
-  std::vector<asio_utp::udp_multiplexer> _udp_multiplexers;
+  std::vector<asio_utp::udp_multiplexer> _udp_sockets;
   std::set<asio::ip::udp::endpoint> _wan_my_eps;
   ResourceId _resource_id;
   CryptoStreamKey _resource_key;
@@ -758,15 +750,17 @@ private:
   std::mt19937 _random_generator;
 };
 
-MultiPeerReader::MultiPeerReader(
-    AsioExecutor ex, ResourceId resource_id, CryptoStreamKey resource_key,
-    sign::PublicKey cache_pk, std::set<asio::ip::udp::endpoint> lan_peer_eps,
-    std::vector<asio_utp::udp_multiplexer> udp_multiplexers,
-    std::shared_ptr<unsigned> newest_proto_seen, Trace trace)
+MultiPeerReader::MultiPeerReader(AsioExecutor ex, ResourceId resource_id,
+                                 CryptoStreamKey resource_key,
+                                 sign::PublicKey cache_pk,
+                                 std::set<asio::ip::udp::endpoint> lan_peer_eps,
+                                 std::vector<asio_utp::udp_multiplexer> sockets,
+                                 std::shared_ptr<unsigned> newest_proto_seen,
+                                 Trace trace)
     : _executor(ex), _trace(std::move(trace)) {
   _peers = make_unique<Peers>(
-      ex, std::move(udp_multiplexers), std::move(lan_peer_eps),
-      std::move(cache_pk), std::move(resource_id), std::move(resource_key),
+      ex, std::move(sockets), std::move(lan_peer_eps), std::move(cache_pk),
+      std::move(resource_id), std::move(resource_key),
       std::move(newest_proto_seen), _trace.tag("Peers"));
 }
 
@@ -779,9 +773,9 @@ MultiPeerReader::MultiPeerReader(AsioExecutor ex, ResourceId resource_id,
                                  Trace trace)
     : _executor(ex), _trace(std::move(trace)) {
   _peers = make_unique<Peers>(
-      ex, peer_lookup->get_dht_lock()->udp_multiplexers(),
-      std::set<udp::endpoint>{}, std::move(lan_peer_eps), std::move(cache_pk),
-      std::move(resource_id), std::move(resource_key), std::move(peer_lookup),
+      ex, peer_lookup->get_dht_lock()->sockets(), std::set<udp::endpoint>{},
+      std::move(lan_peer_eps), std::move(cache_pk), std::move(resource_id),
+      std::move(resource_key), std::move(peer_lookup),
       std::move(newest_proto_seen), _trace.tag("Peers"));
 }
 

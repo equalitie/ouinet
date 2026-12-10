@@ -1,24 +1,34 @@
-#include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE test_dht
+
+#include <asio_utp/udp_multiplexer.hpp>
 #include <boost/asio.hpp>
 #include <boost/test/unit_test.hpp>
-
 #include <chrono>
-#include <constants.h>
 #include <iomanip>
-#include <util/compat.h>
-#include <util/debug.h>
-#include <util/hash.h>
+
+#ifdef WITH_OUISYNC
+#include <ouisync.hpp>
+#include <ouisync/service.hpp>
+#endif
 
 #define private public
-#include <bittorrent/dht_node.h>
-#include <bittorrent/dht_storage.h>
-#include <bittorrent/mainline_dht.h>
-#include <bittorrent/node_id.h>
-#include <bittorrent/udp_multiplexer.h>
+#include "bittorrent/dht_node.h"
+#undef private
+
+#include "bittorrent/dht_storage.h"
+#include "bittorrent/mainline_dht.h"
+#include "bittorrent/node_id.h"
+#include "bittorrent/udp_multiplexer.h"
+#include "constants.h"
+#include "defer.h"
+#include "ouiservice/ouisync/socket.h"
+#include "util/compat.h"
+#include "util/debug.h"
+#include "util/hash.h"
 
 #include "util/async_test.h"
 #include "util/dht.h"
+#include "util/test_dir.h"
 #include "util/unwrap.h"
 
 using namespace std;
@@ -44,12 +54,6 @@ vector<bootstrap::Address> bootstraps{
 
 void init_without_bootstrapping(asio::any_io_executor exec, DhtNode &dht_node) {
   task::spawn_detached(exec, [&](auto yield) {
-    sys::error_code ec;
-    auto local_ep = udp::endpoint{asio::ip::make_address("0.0.0.0"), 0};
-    auto m = asio_utp::udp_multiplexer(exec);
-    m.bind(local_ep, ec);
-
-    dht_node._multiplexer = make_unique<UdpMultiplexer>(std::move(m));
     dht_node._tracker = make_unique<Tracker>(exec);
     dht_node._data_store = make_unique<DataStore>(exec);
 
@@ -114,7 +118,7 @@ BOOST_AUTO_TEST_CASE(test_bootstrap) {
 
   {
     sys::error_code ec;
-    mux.bind({asio::ip::make_address("0.0.0.0"), 0}, ec);
+    mux.bind({asio::ip::address_v4::any(), 0}, ec);
     BOOST_REQUIRE(!ec);
   }
 
@@ -154,3 +158,78 @@ BOOST_AUTO_TEST_CASE(test_local) {
     }
   });
 }
+
+#ifdef WITH_OUISYNC
+
+// Run DHT using Ouisync as the network transport.
+BOOST_AUTO_TEST_CASE(test_ouisync) {
+  get_logger().set_threshold(DEBUG);
+  ouisync_service::init_log();
+
+  const int node_count = 2;
+
+  struct OuisyncNode {
+    TestDir dir;
+    ouisync::Service service;
+    ouisync::Session session;
+  };
+
+  async_test([](Async yield) {
+    TestDir root;
+
+    std::vector<OuisyncNode> ouisync_nodes;
+
+    auto cleanup = defer([&] {
+      for (auto &node : ouisync_nodes) {
+        unwrap(node.service.stop(yield));
+      }
+    });
+
+    for (int i = 0; i < node_count; ++i) {
+      auto name = util::str("node-", i);
+      auto dir = root.make_subdir(name);
+
+      ouisync::Service service(yield.get_executor());
+      unwrap(service.start(dir.path(), name.c_str(), yield));
+      auto session = unwrap(ouisync::Session::connect(dir.path(), yield));
+      unwrap(session.bind_network({"quic/127.0.0.1:0"}, yield));
+
+      ouisync_nodes.emplace_back(std::move(dir), std::move(service),
+                                 std::move(session));
+    }
+
+    std::vector<asio_utp::udp_multiplexer> sockets;
+    sockets.reserve(ouisync_nodes.size());
+
+    for (auto &node : ouisync_nodes) {
+      auto ouisync_socket = unwrap(ouisync_service::OuisyncSocket::open(
+          node.session, asio::ip::udp::v4(), yield));
+
+      asio_utp::udp_multiplexer socket(yield.get_executor());
+      socket.bind(std::make_unique<ouisync_service::OuisyncSocket>(
+          std::move(ouisync_socket)));
+
+      sockets.push_back(std::move(socket));
+    }
+
+    auto dht_nodes = spawn_dht_nodes(std::move(sockets), yield);
+
+    NodeID infohash = util::sha1_digest("hello world");
+
+    {
+      auto peers =
+          unwrap(dht_nodes[0]->tracker_announce(infohash, std::nullopt, yield));
+      BOOST_REQUIRE(peers.empty());
+    }
+
+    {
+      auto actual = unwrap(dht_nodes[1]->tracker_get_peers(infohash, yield));
+      auto expected = dht_nodes[0]->local_endpoints();
+
+      BOOST_REQUIRE_EQUAL_COLLECTIONS(actual.begin(), actual.end(),
+                                      expected.begin(), expected.end());
+    }
+  });
+}
+
+#endif // ifdef WITH_OUISYNC

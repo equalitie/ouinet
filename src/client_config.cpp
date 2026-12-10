@@ -13,6 +13,7 @@
 #include "util/str.h"
 #include <boost/optional/optional_io.hpp>
 #include <boost/program_options.hpp>
+#include <boost/program_options/value_semantic.hpp>
 #ifndef __WIN32
 #include "increase_open_file_limit.h"
 #endif
@@ -168,7 +169,12 @@ boost::program_options::options_description ClientConfig::description_full() {
       "A <FIELD>:<VALUE> pair representing a HTTP header field and "
       "value to add to every request coming from the User Agent before "
       "Ouinet processes it. Useful for testing when using e.g. Firefox "
-      "as the UA.");
+      "as the UA.")(
+      "ouisync-udp-ep", po::value<std::vector<std::string>>()->composing(),
+      "UDP endpoint(s) to bind Ouisync to (in <IP>:<PORT> format).")(
+      "ouisync-transport",
+      po::bool_switch(&_ouisync.transport)->default_value(false),
+      "(Experimental) Use Ouisync as network transport layer.");
 
   add_i2p_service_options(services);
 
@@ -587,6 +593,15 @@ ClientConfig::ClientConfig(int argc, const char *argv[]) {
     }
   }
 
+  if (auto ouisync_eps =
+          as_optional<std::vector<std::string>>(vm, "ouisync-udp-ep")) {
+    for (auto s : *ouisync_eps) {
+      if (auto ep = parse::endpoint<asio::ip::udp>(s)) {
+        _ouisync.udp_endpoints.push_back(*ep);
+      }
+    }
+  }
+
   if (const char *env_var = std::getenv("CLIENT_CREDENTIALS");
       env_var != nullptr && env_var[0] != '\0') {
     _client_credentials = env_var;
@@ -687,7 +702,7 @@ ClientConfig::ClientConfig(int argc, const char *argv[]) {
 
               if (auto token_opt =
                       as_optional<string>(vm, "ouisync-page-index")) {
-                _ouisync = OuisyncCacheConfig{*token_opt};
+                _ouisync.page_index_token = *token_opt;
               } else {
                 throw error(
                     "Argument --cache-type=ouisync requires "

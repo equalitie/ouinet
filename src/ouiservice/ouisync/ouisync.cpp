@@ -4,11 +4,18 @@
 #include "error.h"
 #include "generic_stream.h"
 #include "http_util.h"
+#include "ouiservice/ouisync/socket.h"
+#include "ouisync/error.hpp"
 #include "util/async.h"
+#include "util/debug.h"
+#include "util/executor.h"
 #include "util/keep_alive.h"
 #include "util/url.h"
+#include <boost/asio/error.hpp>
 #include <boost/beast/http/vector_body.hpp>
 #include <boost/filesystem/path.hpp>
+#include <expected>
+#include <iterator>
 #include <ouisync.hpp>
 #include <ouisync/file_stream.hpp>
 #include <ouisync/service.hpp>
@@ -118,17 +125,19 @@ struct Ouisync::Impl {
 
   ouisync::Service service;
   ouisync::Session session;
-  ouisync::Repository page_index;
+  std::optional<ouisync::Repository> page_index;
   Sites sites;
   bool can_mount; // Whether Ouisync was compiled with mount support
 
   std::shared_ptr<Repository> resolve(std::string repo_name, Async yield) {
+    assert(page_index);
+
     auto repo_i = sites.find(repo_name);
     if (repo_i != sites.end()) {
       return repo_i->second;
     }
 
-    auto file = open_file(page_index, std::string("/") + repo_name,
+    auto file = open_file(page_index.value(), std::string("/") + repo_name,
                           yield.tag("open_file"));
     auto len = unwrap(file.get_length(yield));
     auto token_vec = unwrap(file.read(0, len, yield));
@@ -144,10 +153,17 @@ struct Ouisync::Impl {
   }
 };
 
-Ouisync::Ouisync(fs::path service_dir, std::string page_index_token)
+Ouisync::Ouisync(const util::AsioExecutor &exec, fs::path service_dir,
+                 std::string page_index_token,
+                 std::vector<asio::ip::udp::endpoint> bind)
     : _service_dir(std::move(service_dir)), _store_dir(_service_dir / "store"),
-      _mount_dir(_service_dir / "mount"),
-      _page_index_token(std::move(page_index_token)) {
+      _mount_dir(_service_dir / "mount"), _bind(std::move(bind)),
+      _page_index_token(std::move(page_index_token)), _impl_cv(exec) {
+  if (_bind.empty()) {
+    _bind.push_back({boost::asio::ip::address_v4::any(), 0});
+    _bind.push_back({boost::asio::ip::address_v6::any(), 0});
+  }
+
   fs::create_directories(_store_dir);
   fs::create_directories(_mount_dir);
 }
@@ -155,32 +171,34 @@ Ouisync::Ouisync(fs::path service_dir, std::string page_index_token)
 sys::error_code Ouisync::start(Async yield) {
   try {
     ouisync::Service service(yield.get_executor());
+    unwrap(
+        service.start(_service_dir, util::str(yield.trace()).c_str(), yield));
 
-    unwrap(yield.call_deprecated([&](auto, auto, auto yield) {
-      service.start(_service_dir, "ouisync", yield);
-    }));
+    auto session = unwrap(
+        ouisync::Session::connect(yield.get_executor(), _service_dir, yield));
 
-    auto session = unwrap(yield.call_deprecated([&](auto, auto, auto yield) {
-      return ouisync::Session::connect(_service_dir, yield);
-    }));
-
-    unwrap(session.bind_network({"quic/0.0.0.0:0"}, yield));
-    unwrap(session.set_store_dirs({_store_dir.string()}, yield));
-
-    auto mount_r = session.set_mount_root(_mount_dir.string(), yield);
-
+    std::vector<std::string> bind_strs;
+    std::transform(_bind.begin(), _bind.end(), std::back_inserter(bind_strs),
+                   [](auto ep) { return util::str("quic/", ep); });
+    unwrap(session.bind_network(bind_strs, yield));
     unwrap(session.set_local_discovery_enabled(true, yield));
 
-    auto page_index = open_or_create_repo(session, "page_index",
-                                          ShareToken{_page_index_token}, yield);
+    unwrap(session.set_store_dirs({_store_dir.string()}, yield));
+    auto mount_r = session.set_mount_root(_mount_dir.string(), yield);
 
-    set_repo_defaults(page_index, mount_r.has_value(), yield);
+    std::optional<ouisync::Repository> page_index;
+    if (!_page_index_token.empty()) {
+      page_index = open_or_create_repo(session, "page_index",
+                                       ShareToken{_page_index_token}, yield);
+      set_repo_defaults(page_index.value(), mount_r.has_value(), yield);
+    }
 
     _impl = std::make_shared<Impl>(Impl{std::move(service),
                                         std::move(session),
                                         std::move(page_index),
                                         {},
                                         mount_r.has_value()});
+    _impl_cv.notify();
 
     return sys::error_code();
   } catch (sys::system_error const &e) {
@@ -213,6 +231,12 @@ std::expected<ouinet::Session, sys::error_code>
 Ouisync::load(const CacheOuisyncRetrieveRequest &rq, Async yield) {
   try {
     if (!_impl) {
+      LOG_DEBUG(yield, " Ouisync not initialized");
+      throw_error(asio::error::not_connected);
+    }
+
+    if (!_impl->page_index) {
+      LOG_DEBUG(yield, " Ouisync page index repository not configured");
       throw_error(asio::error::not_connected);
     }
 
@@ -264,9 +288,42 @@ Ouisync::load(const CacheOuisyncRetrieveRequest &rq, Async yield) {
   }
 }
 
+std::expected<std::vector<OuisyncSocket>, sys::error_code>
+Ouisync::open_network_sockets(Async yield) {
+  while (!_impl) {
+    auto result = _impl_cv.wait(yield);
+    if (!result) {
+      return std::unexpected(result.error());
+    }
+  }
+
+  std::vector<OuisyncSocket> sockets;
+  sockets.reserve(2);
+
+  auto v4 = OuisyncSocket::open(_impl->session, asio::ip::udp::v4(), yield);
+  if (v4) {
+    sockets.push_back(std::move(*v4));
+  } else if (v4.error() != asio::error::no_protocol_option) {
+    return std::unexpected(v4.error());
+  }
+
+  auto v6 = OuisyncSocket::open(_impl->session, asio::ip::udp::v6(), yield);
+  if (v6) {
+    sockets.push_back(std::move(*v6));
+  } else if (v6.error() != asio::error::no_protocol_option) {
+    return std::unexpected(v6.error());
+  }
+
+  return sockets;
+}
+
 bool Ouisync::is_running() const { return _impl != nullptr; }
 
 void Ouisync::stop() { auto impl = std::move(_impl); }
+
+void init_log() { ouisync::init_log(); }
+
+bool is_implemented() { return true; }
 
 } // namespace ouinet::ouisync_service
 

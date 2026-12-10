@@ -71,10 +71,16 @@ struct MetricsConfig {
   parse(const boost::program_options::variables_map &);
 };
 
-struct OuisyncCacheConfig {
+struct OuisyncClientConfig {
   // Read token for the page index repository which contains directories one per
-  // host name and inside them crawls of corresponding websites.
+  // host name and inside them crawls of corresponding websites. If empty, using
+  // ouisync as cache is disabled.
   std::string page_index_token;
+  // Whether to use Ouisync as network transport layer.
+  bool transport = false;
+  // Endpoints to bind Ouisync networking to. Should typically contain one IPv4
+  // and one IPv6 endpoint.
+  std::vector<boost::asio::ip::udp::endpoint> udp_endpoints;
 };
 
 // ----
@@ -156,7 +162,7 @@ public:
 
   const asio::ip::tcp::endpoint &local_endpoint() const { return _local_ep; }
 
-  boost::optional<uint16_t> udp_mux_port() const { return _udp_mux_port; }
+  std::optional<uint16_t> udp_mux_port() const { return _udp_mux_port; }
 
   uint32_t udp_mux_rx_limit() const {
     // Value in Kbps
@@ -262,9 +268,7 @@ public:
     return _add_request_fields;
   }
 
-  const std::optional<OuisyncCacheConfig> &ouisync_cache_config() const {
-    return _ouisync;
-  }
+  const OuisyncClientConfig &ouisync_config() const { return _ouisync; }
 
   const std::optional<I2pService::Config> &i2p_service_config() const {
     return _i2p_service_config;
@@ -369,7 +373,7 @@ private:
   fs::path _ouinet_conf_save_file = "ouinet-client.saved.conf";
   asio::ip::tcp::endpoint _local_ep;
   bool _https_proxy = false;
-  boost::optional<uint16_t> _udp_mux_port;
+  std::optional<uint16_t> _udp_mux_port;
   uint32_t _udp_mux_rx_limit = udp_mux_rx_limit_client;
   InjectorEndpoints _injector_endpoints;
   std::string _tls_injector_cert_path;
@@ -420,7 +424,7 @@ private:
   size_t _i2p_hops_per_tunnel = 3;
   boost::optional<I2pAddress> _i2p_bep3_tracker;
 
-  std::optional<OuisyncCacheConfig> _ouisync;
+  OuisyncClientConfig _ouisync;
   std::optional<I2pService::Config> _i2p_service_config;
 
   Trace _trace_root;

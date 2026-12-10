@@ -2,16 +2,19 @@
 
 #include "api.h"
 #include <boost/asio/experimental/channel.hpp>
-#include <boost/asio/ip/udp.hpp>
 #include <boost/asio/ssl.hpp>
 #include <ouiservice.h>
-#include <set>
 
 namespace asio_utp {
 class udp_multiplexer;
 }
 
-namespace ouinet::ouiservice {
+namespace asio_utp {
+class udp_multiplexer;
+}
+
+namespace ouinet {
+namespace ouiservice {
 
 class OUINET_COMMON_API MultiUtpServer : public OuiServiceImplementationServer {
 private:
@@ -37,4 +40,5 @@ private:
   Cancel _cancel;
 };
 
-} // namespace ouinet::ouiservice
+} // namespace ouiservice
+} // namespace ouinet

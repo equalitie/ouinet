@@ -18,7 +18,7 @@ namespace ouinet::ouiservice {
 class OUINET_COMMON_API UtpOuiServiceServer
     : public OuiServiceImplementationServer {
 public:
-  UtpOuiServiceServer(asio::any_io_executor, asio_utp::udp_multiplexer, Trace);
+  UtpOuiServiceServer(asio_utp::udp_multiplexer mux);
 
   [[nodiscard]]
   sys::error_code start_listen(Async) override;
@@ -30,14 +30,7 @@ public:
 
   ~UtpOuiServiceServer();
 
-  boost::optional<asio::ip::udp::endpoint> local_endpoint() const {
-    if (!_udp_multiplexer)
-      return boost::none;
-    return _udp_multiplexer->local_endpoint();
-  }
-
 private:
-  asio::any_io_executor _ex;
   asio::ip::udp::endpoint _endpoint;
   Cancel _cancel;
   std::unique_ptr<asio_utp::udp_multiplexer> _udp_multiplexer;
