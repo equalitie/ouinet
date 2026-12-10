@@ -26,11 +26,14 @@ WORKDIR /opt/ouinet
 RUN /usr/local/src/ouinet/scripts/install-cmake.sh "$CMAKE_VERSION"
 ENV PATH="/opt/cmake/cmake-$CMAKE_VERSION/bin:$PATH"
 ARG OUINET_DEBUG=no
+ARG WITH_I2PD=ON
+ARG WITH_OUISYNC=ON
 RUN \
+CMAKE_OPTS="-DWITH_I2PD=${WITH_I2PD} -DWITH_OUISYNC=${WITH_OUISYNC}"; \
 if [ $OUINET_DEBUG = yes ]; then \
-    cmake /usr/local/src/ouinet -DCMAKE_BUILD_TYPE=Debug && make -j $(nproc); \
+    cmake /usr/local/src/ouinet -DCMAKE_BUILD_TYPE=Debug ${CMAKE_OPTS} && make -j $(nproc); \
 else \
-    cmake /usr/local/src/ouinet && make -j $(nproc); \
+    cmake /usr/local/src/ouinet ${CMAKE_OPTS} && make -j $(nproc); \
 fi
 RUN cp -r /usr/local/src/ouinet/repos/ repo-templates/
 RUN \

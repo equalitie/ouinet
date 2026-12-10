@@ -13,6 +13,7 @@ windows / build:
       --artifact-dir windows
       --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
+      --with-i2pd
       $CONTAINER_ARGS
   artifacts:
     paths:
@@ -28,6 +29,8 @@ windows / cpp-rust-tests:
   tags:
     - shell+docker
   timeout: 60 minutes
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
     # test_ouisync and test_ouisync_socket are excluded because under wine Ouisync can't bind its
     # QUIC listeners (quinn-udp fails with WSAEOPNOTSUPP / WSAENOPROTOOPT), so the test's peers
@@ -35,7 +38,9 @@ windows / cpp-rust-tests:
     - >
       ./docker/linux.sh
       --target-os windows
+      --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
+      --with-i2pd
       --run-all-tests
       --exclude-test test_fetch
       --exclude-test test_http_store

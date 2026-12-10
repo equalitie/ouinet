@@ -12,8 +12,9 @@ linux / build:
       --target-os $TARGET_OS
       --artifact-dir $BUILD_PATH
       --cmake-build-type $CMAKE_BUILD_TYPE
-      --artifact-extra test/bt_bep5
       --with-ouisync
+      --with-i2pd
+      --artifact-extra test/bt_bep5
       $CONTAINER_ARGS
   artifacts:
     paths:
@@ -30,11 +31,15 @@ linux / cpp-rust-tests:
   tags:
     - shell+docker
   timeout: 60 minutes
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
     - >
       ./docker/linux.sh
       --target-os linux
+      --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
+      --with-i2pd
       --run-cpp-rust-tests
       --exclude-test test_i2p
       --exclude-test test_i2p_fetch
@@ -52,11 +57,15 @@ linux / python-tests:
   timeout: 30 minutes
   tags:
     - shell+docker
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
     - >
       ./docker/linux.sh
       --target-os linux
+      --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
+      --with-i2pd
       --run-python-tests
       $CONTAINER_ARGS
   needs:
