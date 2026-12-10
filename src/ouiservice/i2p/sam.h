@@ -119,8 +119,7 @@ public:
     struct StreamStatus {
       std::string result;
       std::string message;
-      friend std::ostream &operator<<(std::ostream &os,
-                                      const StreamStatus &e) {
+      friend std::ostream &operator<<(std::ostream &os, const StreamStatus &e) {
         os << "StreamStatus{ " << e.result;
         if (!e.message.empty())
           os << " \"" << e.message << "\"";

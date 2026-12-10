@@ -58,16 +58,15 @@ struct I2pTrackerServer::Impl {
 
     Response res{http::status::ok, req.version()};
     res.set(http::field::content_type, "text/plain");
-    res.body() = util::str("swarms: ", swarms.size(), "\npeers: ", peer_count,
-                           "\n");
+    res.body() =
+        util::str("swarms: ", swarms.size(), "\npeers: ", peer_count, "\n");
     res.prepare_payload();
     return res;
   }
 
   Response handle(const Request &req) {
     auto bad_request = [&](std::string_view reason) {
-      LOG_DEBUG("I2pTrackerServer: Bad request (", reason, "): ",
-                req.target());
+      LOG_DEBUG("I2pTrackerServer: Bad request (", reason, "): ", req.target());
       Response res{http::status::bad_request, req.version()};
       res.body() = reason;
       res.prepare_payload();
@@ -184,8 +183,7 @@ I2pTrackerServer::start(asio::ip::tcp::endpoint sam_endpoint, Async yield) {
             continue;
           }
 
-          yield.spawn([impl, socket = std::move(*socket)](
-                          Async yield) mutable {
+          yield.spawn([impl, socket = std::move(*socket)](Async yield) mutable {
             impl->serve(std::move(socket), yield);
           });
         }

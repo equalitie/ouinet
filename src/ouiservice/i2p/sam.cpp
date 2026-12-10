@@ -336,9 +336,8 @@ Sam::lookup(const std::string &name, Async yield) {
 
 // Sends a STREAM command and checks the "STREAM STATUS" reply. With
 // SILENT=false the reply is sent before the stream data.
-static std::expected<void, Error::Stream> stream_command(Sam &sam,
-                                                         std::string request,
-                                                         Async yield) {
+static std::expected<void, Error::Stream>
+stream_command(Sam &sam, std::string request, Async yield) {
   auto error = [](auto e) {
     return std::unexpected(Error::Stream{std::move(e)});
   };
@@ -368,8 +367,7 @@ static std::expected<void, Error::Stream> stream_command(Sam &sam,
   std::string message;
   if (read_key(rs) == "MESSAGE") {
     message = rs;
-    if (message.size() >= 2 && message.front() == '"' &&
-        message.back() == '"')
+    if (message.size() >= 2 && message.front() == '"' && message.back() == '"')
       message = message.substr(1, message.size() - 2);
   }
 

@@ -95,7 +95,8 @@ std::string i2pd_conf(const Router &router, int net_id,
      << "zipfile = " << reseed_zip.string() << "\n"
      << "\n"
      << "[sam]\n"
-     << "address = " << localhost << "\n"
+     << "address = " << localhost
+     << "\n"
      // Must be set explicitly, i2pd defaults to SAM TCP port - 1 which
      // doesn't work with SAM TCP port 0.
      << "portudp = " << router.sam_udp_port << "\n"
@@ -172,9 +173,8 @@ make_zip(const std::vector<std::pair<std::string, std::string>> &entries) {
   return out;
 }
 
-std::expected<I2pd, sys::error_code> start_router(const fs::path &i2pd_exe,
-                                                  const Router &router,
-                                                  Async yield) {
+std::expected<I2pd, sys::error_code>
+start_router(const fs::path &i2pd_exe, const Router &router, Async yield) {
   // SAM TCP port 0 lets the OS pick, `I2pd` learns the port from i2pd's log.
   return I2pd::start_exe(i2pd_exe, I2pd::Config(router.root, 0), yield);
 }

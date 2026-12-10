@@ -38,9 +38,9 @@ struct I2pTestnetSetup {
           I2pTrackerServer::start(testnet.sam_endpoint(TRACKER_ROUTER), yield);
 
       if (tracker) {
-        BOOST_TEST_MESSAGE("I2P testnet with tracker started in "
-                           << duration_cast<milliseconds>(steady_clock::now() -
-                                                          start));
+        BOOST_TEST_MESSAGE(
+            "I2P testnet with tracker started in "
+            << duration_cast<milliseconds>(steady_clock::now() - start));
         return I2pTestnetSetup{std::move(testnet), std::move(*tracker)};
       }
 
