@@ -2385,8 +2385,7 @@ MainlineDht::add_endpoint(asio_utp::udp_multiplexer m) {
 }
 
 std::expected<std::set<udp::endpoint>, sys::error_code>
-MainlineDht::tracker_announce(NodeID infohash, std::optional<int> port,
-                              Async yield) {
+MainlineDht::tracker_announce(NodeID infohash, Async yield) {
   auto cc = _cancel.connect([&] { yield.cancel(); });
 
   std::expected<std::set<udp::endpoint>, sys::error_code> output =
@@ -2396,7 +2395,7 @@ MainlineDht::tracker_announce(NodeID infohash, std::optional<int> port,
 
   for (auto &i : _nodes) {
     yield.spawn([&, node = i.second.get(), lock = wc.lock()](Async yield) {
-      auto peers = node->tracker_announce(infohash, port, yield);
+      auto peers = node->tracker_announce(infohash, std::nullopt, yield);
 
       if (peers) {
         if (output) {

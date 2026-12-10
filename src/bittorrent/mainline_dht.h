@@ -59,7 +59,7 @@ public:
   std::vector<asio_utp::udp_multiplexer> sockets() const override;
 
   std::expected<std::set<udp::endpoint>, sys::error_code>
-  tracker_announce(NodeID infohash, std::optional<int> port, Async) override;
+  tracker_announce(NodeID infohash, Async) override;
 
   std::expected<std::set<udp::endpoint>, sys::error_code>
   tracker_get_peers(NodeID infohash, Async) override;

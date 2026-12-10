@@ -321,7 +321,7 @@ struct Bep5Loop : public Announcer::Loop {
                                                 Async yield) override {
     LOG_DEBUG(_trace, " Announcing (BEP5/DHT): ", e.key, "...");
 
-    auto endpoints = dht->tracker_announce(e.infohash, std::nullopt, yield);
+    auto endpoints = dht->tracker_announce(e.infohash, yield);
 
     LOG_DEBUG(_trace, " Announcing (BEP5/DHT): ", e.key,
               ": done; result=", ouinet::debug(endpoints));
