@@ -9,6 +9,7 @@
 #include "task.h"
 #include "util/async.h"
 #include "util/i2p.h"
+#include "util/i2p_testnet_setup.h"
 #include "util/promise.h"
 #include "util/random.h"
 #include "util/str.h"
@@ -28,6 +29,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <queue>
 #include <vector>
 
@@ -36,6 +38,38 @@ using namespace std::chrono;
 using namespace std::chrono_literals;
 namespace test = boost::unit_test;
 using tcp = asio::ip::tcp;
+
+// Run the tests on a private I2P testnet (`true`) or on the main I2P network
+// (`false`). The speed numbers are only representative on the main network.
+static constexpr bool USE_TESTNET = true;
+
+// Provides I2P sessions on the network selected by `USE_TESTNET`.
+class I2pNetwork {
+public:
+  enum class Role { server, client };
+
+  static I2pNetwork start(const TestDir &root, Async yield) {
+    I2pNetwork network;
+    if (USE_TESTNET) {
+      network._testnet = I2pTestnetSetup::start(root, yield);
+    } else {
+      network._service = create_i2p_service(yield);
+    }
+    return network;
+  }
+
+  I2pSession create_session(Role role, Async yield) {
+    if (_testnet) {
+      // The server and the client use separate routers
+      return _testnet->create_session(role == Role::server ? 1 : 2, yield);
+    }
+    return unwrap(_service->create_session(yield));
+  }
+
+private:
+  std::optional<I2pTestnetSetup> _testnet;
+  std::optional<I2pService> _service;
+};
 
 template <class Rep, class Period>
 float as_seconds(std::chrono::duration<Rep, Period> duration) {
@@ -57,7 +91,8 @@ void run_two(asio::io_context &ctx, ServerJob server_job,
   task::spawn_detached(ctx, [server_job = std::move(server_job),
                              client_job = std::move(client_job)](
                                 asio::yield_context yield) mutable {
-    auto i2p_service = create_i2p_service(Async(yield));
+    TestDir root;
+    auto i2p = I2pNetwork::start(root, Async(yield));
 
     WaitCondition server_finished(yield.get_executor());
     WaitCondition client_finished(yield.get_executor());
@@ -68,7 +103,7 @@ void run_two(asio::io_context &ctx, ServerJob server_job,
         yield.get_executor(),
         [&, job = std::move(server_job),
          lock = server_finished.lock()](asio::yield_context yield) mutable {
-          job(i2p_service, Async(yield, Trace(test_name).tag("server")));
+          job(i2p, Async(yield, Trace(test_name).tag("server")));
         },
         [](auto e) { handle_exception("server", e); });
 
@@ -77,7 +112,7 @@ void run_two(asio::io_context &ctx, ServerJob server_job,
         yield.get_executor(),
         [&, job = std::move(client_job),
          lock = client_finished.lock()](asio::yield_context yield) mutable {
-          job(i2p_service, Async(yield, Trace(test_name).tag("client")));
+          job(i2p, Async(yield, Trace(test_name).tag("client")));
         },
         [](auto e) { handle_exception("client", e); });
 
@@ -130,8 +165,8 @@ void run_connected(asio::io_context &ctx, ServerJob server_job,
       ctx,
       // Server
       [shared, lock = shared->server_finished.lock(),
-       job = std::move(server_job)](auto &i2p_service, Async yield) mutable {
-        auto session = unwrap(i2p_service.create_session(yield));
+       job = std::move(server_job)](I2pNetwork &i2p, Async yield) mutable {
+        auto session = i2p.create_session(I2pNetwork::Role::server, yield);
         shared->server_ep.set_value(session.local_addr());
 
         auto socket = unwrap(session.accept(yield));
@@ -144,8 +179,8 @@ void run_connected(asio::io_context &ctx, ServerJob server_job,
       },
       // Client
       [shared, lock = shared->client_finished.lock(),
-       job = std::move(client_job)](auto &i2p_service, Async yield) mutable {
-        auto session = unwrap(i2p_service.create_session(yield));
+       job = std::move(client_job)](I2pNetwork &i2p, Async yield) mutable {
+        auto session = i2p.create_session(I2pNetwork::Role::client, yield);
         auto server_ep = *shared->server_ep.get_future().wait(yield);
 
         auto socket = unwrap(session.connect(server_ep, yield));
@@ -262,12 +297,15 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
 
   struct SharedState {
     SharedState(asio::any_io_executor exec)
-        : server_ep(exec), server_finished(exec) {}
+        : server_ep(exec), server_finished(exec), client_finished(exec) {}
 
     Promise<I2pAddress> server_ep;
     const unsigned subsequent_conn_count = 32;
     const steady_clock::time_point conn0_start = steady_clock::now();
     WaitCondition server_finished;
+    // The server keeps its session alive until then, otherwise the last
+    // reply may never reach the client.
+    WaitCondition client_finished;
   };
 
   auto shared = make_shared<SharedState>(ctx.get_executor());
@@ -284,9 +322,11 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
           Handshake::server(socket, yield);
           BOOST_TEST_MESSAGE("Server accept #" << (i + 1));
         }
+        shared->client_finished.wait(yield);
       },
       // Client
-      [shared](I2pSession session, tcp::socket socket_, Async yield) mutable {
+      [shared, lock = shared->client_finished.lock()](
+          I2pSession session, tcp::socket socket_, Async yield) mutable {
         auto server_ep = *shared->server_ep.get_future().wait(yield);
         steady_clock::time_point conn0_end = steady_clock::now();
 
@@ -326,6 +366,7 @@ BOOST_AUTO_TEST_CASE(test_subsequent_connection_speed) {
         std::cout << "    min:           " << accu::min(acc) << "\n";
         std::cout << "    max:           " << accu::max(acc) << "\n";
 
+        lock.release();
         shared->server_finished.wait(yield);
       });
 
