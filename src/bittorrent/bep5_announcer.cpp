@@ -92,7 +92,7 @@ struct ouinet::bittorrent::detail::Bep5AnnouncerImpl
 
       LOG_DEBUG(yield, " Announcing infohash ", infohash, "...");
 
-      auto result = dht->tracker_announce(infohash, std::nullopt, yield);
+      auto result = dht->tracker_announce(infohash, yield);
 
       dht.reset();
 

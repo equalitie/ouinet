@@ -55,16 +55,11 @@ MockDht::Swarm::endpoints(const std::set<std::string> &no_see_filter) {
  * TODO: announce() and put() functions don't have any real error detection.
  */
 std::expected<std::set<UdpEndpoint>, sys::error_code>
-MockDht::tracker_announce(NodeID infohash, std::optional<int> port, Async) {
+MockDht::tracker_announce(NodeID infohash, Async) {
   std::set<UdpEndpoint> my_endpoints;
 
   for (const auto &socket : _sockets) {
-    auto ep = socket.local_endpoint();
-
-    if (port) {
-      ep.port(*port);
-    }
-    my_endpoints.insert(any_to_local(ep));
+    my_endpoints.insert(any_to_local(socket.local_endpoint()));
   }
 
   std::cout << _name << ": announce " << debug(my_endpoints) << " to "
