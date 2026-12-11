@@ -334,6 +334,62 @@ Sam::lookup(const std::string &name, Async yield) {
   }
 }
 
+// Sends a STREAM command and checks the "STREAM STATUS" reply. With
+// SILENT=false the reply is sent before the stream data.
+static std::expected<void, Error::Stream>
+stream_command(Sam &sam, std::string request, Async yield) {
+  auto error = [](auto e) {
+    return std::unexpected(Error::Stream{std::move(e)});
+  };
+
+  auto response = sam.invoke(request, yield);
+  if (!response)
+    return error(response.error());
+
+  auto proto_error = [&]() {
+    return error(
+        Error::UnexpectedResponse{std::move(request), std::move(*response)});
+  };
+
+  std::string_view rs(*response);
+  if (read_token(rs) != "STREAM" || read_token(rs) != "STATUS" ||
+      read_key(rs) != "RESULT")
+    return proto_error();
+
+  auto result = read_token(rs);
+  if (!result)
+    return proto_error();
+
+  if (*result == "OK")
+    return {};
+
+  // The message is quoted and may contain spaces, so take the rest of the line
+  std::string message;
+  if (read_key(rs) == "MESSAGE") {
+    message = rs;
+    if (message.size() >= 2 && message.front() == '"' && message.back() == '"')
+      message = message.substr(1, message.size() - 2);
+  }
+
+  return error(Error::StreamStatus{std::string(*result), std::move(message)});
+}
+
+std::expected<void, Error::Stream>
+Sam::stream_connect(const SessionId &session_id, const I2pAddress &remote_addr,
+                    Async yield) {
+  return stream_command(*this,
+                        "STREAM CONNECT ID=" + session_id.value +
+                            " DESTINATION=" + remote_addr.as_str() +
+                            " SILENT=false",
+                        yield);
+}
+
+std::expected<void, Error::Stream>
+Sam::stream_accept(const SessionId &session_id, Async yield) {
+  return stream_command(
+      *this, "STREAM ACCEPT ID=" + session_id.value + " SILENT=false", yield);
+}
+
 std::expected<std::string, Error::Ping> Sam::ping(const std::string &msg,
                                                   Async yield) {
   auto error = [](auto e) {

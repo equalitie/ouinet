@@ -113,6 +113,20 @@ public:
       }
       operator sys::error_code() const { return OuinetError::i2p; }
     };
+    // A "STREAM STATUS" reply to STREAM CONNECT or STREAM ACCEPT with a result
+    // other than OK. E.g. "CANT_REACH_PEER" when the remote destination can't
+    // be found (yet).
+    struct StreamStatus {
+      std::string result;
+      std::string message;
+      friend std::ostream &operator<<(std::ostream &os, const StreamStatus &e) {
+        os << "StreamStatus{ " << e.result;
+        if (!e.message.empty())
+          os << " \"" << e.message << "\"";
+        return os << " }";
+      }
+      operator sys::error_code() const { return OuinetError::i2p; }
+    };
     struct Handshake {
       using Value = std::variant<Invoke, UnexpectedResponse, Result::NoVersion,
                                  Result::I2pError>;
@@ -189,6 +203,20 @@ public:
         return std::visit([](auto &e) -> sys::error_code { return e; }, value);
       }
     };
+    struct Stream {
+      using Value = std::variant<Invoke, UnexpectedResponse, StreamStatus>;
+      Value value;
+      friend std::ostream &operator<<(std::ostream &os, const Stream &e) {
+        return std::visit(
+            [&os](auto &e) -> std::ostream & {
+              return os << "Stream{ " << e << " }";
+            },
+            e.value);
+      }
+      operator sys::error_code() const {
+        return std::visit([](auto &e) -> sys::error_code { return e; }, value);
+      }
+    };
     struct Ping {
       using Value = std::variant<Invoke, UnexpectedResponse>;
       Value value;
@@ -245,6 +273,18 @@ public:
 
   [[nodiscard]]
   std::expected<std::string, Error::Ping> ping(const std::string &msg, Async);
+
+  // On success this connection carries the stream to `remote_addr`, take it
+  // with `release_socket`.
+  [[nodiscard]]
+  std::expected<void, Error::Stream>
+  stream_connect(const SessionId &, const I2pAddress &remote_addr, Async);
+
+  // On success the next line on this connection is the destination of the
+  // peer which connected to us, followed by the stream. Take it with
+  // `recv_line` and `release_socket`.
+  [[nodiscard]]
+  std::expected<void, Error::Stream> stream_accept(const SessionId &, Async);
 
   asio::ip::tcp::socket release_socket();
 

@@ -13,7 +13,7 @@
 #include "ouiservice/i2p/session.h"
 #include "ouiservice/i2p/tracker.h"
 #include "util/async.h"
-#include "util/i2p.h"
+#include "util/i2p_testnet_setup.h"
 #include "util/test_dir.h"
 #include "util/trace.h"
 #include "util/unwrap.h"
@@ -60,21 +60,19 @@ void spawn(auto &ctx, auto work) {
       });
 }
 
-// vmon
-static const auto tracker_id = *I2pAddress::parse(
-    "z2tfkf4t23gig3nfybnat2qarjl2f7dctcj63khfluqt2fdoikpa.b32.i2p");
-
 BOOST_AUTO_TEST_CASE(tracker_status) {
   get_logger().set_threshold(DEBUG);
 
   asio::io_context ctx;
 
+  TestDir root;
+
   spawn(ctx, [&](Async yield) mutable {
-    auto i2p_service = create_i2p_service(yield);
+    auto i2p = I2pTestnetSetup::start(root, yield);
 
-    auto session = unwrap(i2p_service.create_session(yield));
+    auto session = i2p.create_session(1, yield);
 
-    auto socket = unwrap(session.connect(tracker_id, yield));
+    auto socket = connect_with_retry(session, i2p.tracker.address(), yield);
 
     BOOST_TEST_MESSAGE("Sending HTTP GET");
 
@@ -89,6 +87,7 @@ BOOST_AUTO_TEST_CASE(tracker_status) {
     unwrap(http::async_read(socket, buffer, response, yield));
 
     BOOST_TEST_MESSAGE("Tracker response:\n" << response);
+    BOOST_REQUIRE_EQUAL(response.result(), http::status::ok);
   });
 
   ctx.run();
@@ -118,23 +117,31 @@ BOOST_AUTO_TEST_CASE(announce_and_get_peers) {
 
   asio::io_context ctx;
 
-  auto create_tracker = [](auto &i2p_service, Async yield) -> I2pTrackerClient {
-    auto session = unwrap(i2p_service.create_session(yield));
+  TestDir root;
+
+  auto create_tracker = [](const I2pTestnetSetup &i2p, size_t router,
+                           Async yield) -> I2pTrackerClient {
+    auto session = i2p.create_session(router, yield);
     return I2pTrackerClient(std::make_shared<I2pSession>(std::move(session)),
-                            tracker_id);
+                            i2p.tracker.address());
   };
 
   spawn(ctx, [&](Async yield) mutable {
-    auto i2p_service = create_i2p_service(yield);
+    auto i2p = I2pTestnetSetup::start(root, yield);
 
-    auto tracker_a = create_tracker(i2p_service, yield);
-    auto tracker_b = create_tracker(i2p_service, yield);
+    // Each client uses its own router
+    auto tracker_a = create_tracker(i2p, 1, yield);
+    auto tracker_b = create_tracker(i2p, 2, yield);
 
     auto infohash = NodeID::random();
 
     auto a_b32_addr = tracker_a.get_session()->local_addr().to_b32();
 
     BOOST_TEST_MESSAGE("Announcing infohash " << infohash);
+
+    // Retries until the tracker is reachable from both clients' routers
+    tracker_a.handshake(yield);
+    tracker_b.handshake(yield);
 
     unwrap(tracker_a.announce(infohash, yield));
 
@@ -165,7 +172,7 @@ BOOST_AUTO_TEST_CASE(announce_and_get_peers) {
 
     yield.spawn([&, s = tracker_b.get_session(), lock = wc.lock()](auto yield) {
       BOOST_TEST_MESSAGE("Client connecting");
-      auto socket = unwrap(s->connect(peer, yield));
+      auto socket = connect_with_retry(*s, peer, yield);
       BOOST_TEST_MESSAGE("Client sending message");
       unwrap(asio::async_write(socket, asio::buffer(message_tx), yield));
       BOOST_TEST_MESSAGE("Client done");

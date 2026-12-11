@@ -32,25 +32,30 @@ windows / cpp-rust-tests:
   variables:
     CMAKE_BUILD_TYPE: 'Release'
   script:
-    # test_ouisync and test_ouisync_socket are excluded because under wine Ouisync can't bind its
-    # QUIC listeners (quinn-udp fails with WSAEOPNOTSUPP / WSAENOPROTOOPT), so the test's peers
-    # never connect. See https://github.com/quinn-rs/quinn/issues/2796
-    - >
-      ./docker/linux.sh
-      --target-os windows
-      --cmake-build-type $CMAKE_BUILD_TYPE
-      --with-ouisync
-      --with-i2pd
-      --run-all-tests
-      --exclude-test test_fetch
-      --exclude-test test_http_store
-      --exclude-test test_i2p
-      --exclude-test test_i2p_fetch
-      --exclude-test test_i2p_tracker
-      --exclude-test test_transport
-      --exclude-test test_ouisync
-      --exclude-test test_ouisync_socket
-      $CONTAINER_ARGS
+    - |
+      args=(
+        --target-os windows
+        --cmake-build-type $CMAKE_BUILD_TYPE
+        --with-ouisync
+        --with-i2pd
+        --run-all-tests
+        --exclude-test test_fetch
+        --exclude-test test_http_store
+        # I2P tests are disabled for now because running the test network requires running
+        # the i2pd.exe for which we'd need to use Wine.
+        --exclude-test test_i2p
+        --exclude-test test_i2p_fetch
+        --exclude-test test_i2p_tracker
+        # test_transport is not a Boost.Test
+        --exclude-test test_transport
+        # test_ouisync and test_ouisync_socket are excluded because under wine
+        # Ouisync can't bind its QUIC listeners (quinn-udp fails with
+        # WSAEOPNOTSUPP / WSAENOPROTOOPT), so the test's peers never connect.
+        # See https://github.com/quinn-rs/quinn/issues/2796
+        --exclude-test test_ouisync
+        --exclude-test test_ouisync_socket
+      )
+      ./docker/linux.sh "${args[@]}" $CONTAINER_ARGS
   needs:
     - job: "windows / build"
       artifacts: false

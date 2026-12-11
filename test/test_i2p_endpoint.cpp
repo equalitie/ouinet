@@ -1,9 +1,11 @@
 #define BOOST_TEST_MODULE utility
 
 #include "ouiservice/i2p/address.h"
+#include "util/random.h"
 #include <boost/test/tools/interface.hpp>
 #include <boost/test/tools/old/interface.hpp>
 #include <boost/test/unit_test.hpp>
+#include <vector>
 
 using ouinet::I2pAddress;
 
@@ -123,4 +125,47 @@ BOOST_AUTO_TEST_CASE(invalid_b64_addresses) {
   // Wrong-case suffix
   std::string uppercase = make_b64_label(520) + ".B64.I2P";
   BOOST_REQUIRE(!I2pAddress::parse(uppercase));
+}
+
+BOOST_AUTO_TEST_CASE(b32_binary_round_trip) {
+  using Bytes = std::array<unsigned char, I2pAddress::B32::BYTE_SIZE>;
+
+  std::vector<Bytes> inputs;
+
+  Bytes zeros{};
+  inputs.push_back(zeros);
+
+  Bytes ones;
+  ones.fill(0xff);
+  inputs.push_back(ones);
+
+  Bytes counting;
+  for (size_t i = 0; i < counting.size(); ++i)
+    counting[i] = i;
+  inputs.push_back(counting);
+
+  for (int n = 0; n < 100; ++n) {
+    Bytes random;
+    ouinet::util::random::data(random.data(), random.size());
+    inputs.push_back(random);
+  }
+
+  for (auto &in : inputs) {
+    // `from_binary` takes a non-const span
+    Bytes copy = in;
+    auto b32 = I2pAddress::B32::from_binary(copy);
+    BOOST_REQUIRE(b32);
+    BOOST_REQUIRE(I2pAddress::B32::parse(b32->as_str()));
+
+    auto out = b32->to_binary();
+    BOOST_REQUIRE(out);
+    BOOST_REQUIRE(*out == in);
+  }
+}
+
+BOOST_AUTO_TEST_CASE(b33_has_no_binary) {
+  // Extended (b33) addresses are valid but don't encode a 32 byte hash
+  auto b33 = I2pAddress::B32::parse(std::string(56, 'a') + ".b32.i2p");
+  BOOST_REQUIRE(b33);
+  BOOST_REQUIRE(!b33->to_binary());
 }

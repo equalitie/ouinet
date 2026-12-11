@@ -16,6 +16,8 @@ add_library(ouinet_test_utils OBJECT
     ./util/http_server.cpp
     ./util/http_client.cpp
     ./util/request_builder.cpp
+    ./util/i2p_testnet.cpp
+    ./util/i2p_tracker_server.cpp
 )
 
 ouinet_setup(TARGET ouinet_test_utils LINK ouinet_asio)
