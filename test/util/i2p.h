@@ -5,12 +5,15 @@
 #include <boost/test/unit_test.hpp>
 
 #include <chrono>
+#include <utility>
+#include <variant>
 
 #include "../test/util/test_dir.h"
 #include "async_sleep.h"
 #include "namespaces.h"
 #include "ouiservice/i2p/sam.h"
 #include "ouiservice/i2p/service.h"
+#include "ouiservice/i2p/session.h"
 #include "util/async.h"
 #include "util/select.h"
 
@@ -28,6 +31,36 @@ inline fs::path i2pd_exe_path() {
   auto test_path = fs::canonical(
       fs::path(boost::unit_test::framework::master_test_suite().argv[0]));
   return test_path.parent_path().parent_path() / i2pd_exe;
+}
+
+// True when connecting failed because our router can't find the remote
+// destination, e.g. because it hasn't published its lease set yet.
+inline bool is_cant_reach_peer(const I2pSession::Error::Connect &e) {
+  auto stream = std::get_if<Sam::Error::Stream>(&e.value);
+  if (!stream)
+    return false;
+  auto status = std::get_if<Sam::Error::StreamStatus>(&stream->value);
+  return status && status->result == "CANT_REACH_PEER";
+}
+
+// Connecting to a session which was just created fails with CANT_REACH_PEER
+// until our router finds its destination, so retry on that.
+inline asio::ip::tcp::socket connect_with_retry(I2pSession &session,
+                                                const I2pAddress &remote_addr,
+                                                Async yield) {
+  using namespace std::chrono_literals;
+
+  for (int attempt = 0; attempt < 60; ++attempt) {
+    auto socket = session.connect(remote_addr, yield);
+    if (socket)
+      return std::move(*socket);
+    if (!is_cant_reach_peer(socket.error()))
+      BOOST_FAIL("Failed to connect: " << socket.error());
+    BOOST_TEST_MESSAGE("Can't reach the destination yet: " << socket.error());
+    async_sleep(1s, yield);
+  }
+  BOOST_FAIL("Failed to reach " << remote_addr);
+  std::unreachable();
 }
 
 I2pService create_i2p_service(Async yield) {

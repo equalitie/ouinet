@@ -72,7 +72,7 @@ BOOST_AUTO_TEST_CASE(tracker_status) {
 
     auto session = i2p.create_session(1, yield);
 
-    auto socket = unwrap(session.connect(i2p.tracker.address(), yield));
+    auto socket = connect_with_retry(session, i2p.tracker.address(), yield);
 
     BOOST_TEST_MESSAGE("Sending HTTP GET");
 
@@ -139,6 +139,10 @@ BOOST_AUTO_TEST_CASE(announce_and_get_peers) {
 
     BOOST_TEST_MESSAGE("Announcing infohash " << infohash);
 
+    // Retries until the tracker is reachable from both clients' routers
+    tracker_a.handshake(yield);
+    tracker_b.handshake(yield);
+
     unwrap(tracker_a.announce(infohash, yield));
 
     BOOST_TEST_MESSAGE("Retrieving peers");
@@ -168,7 +172,7 @@ BOOST_AUTO_TEST_CASE(announce_and_get_peers) {
 
     yield.spawn([&, s = tracker_b.get_session(), lock = wc.lock()](auto yield) {
       BOOST_TEST_MESSAGE("Client connecting");
-      auto socket = unwrap(s->connect(peer, yield));
+      auto socket = connect_with_retry(*s, peer, yield);
       BOOST_TEST_MESSAGE("Client sending message");
       unwrap(asio::async_write(socket, asio::buffer(message_tx), yield));
       BOOST_TEST_MESSAGE("Client done");

@@ -144,34 +144,6 @@ struct Handshake {
   }
 };
 
-// True when connecting failed because our router can't find the remote
-// destination, e.g. because it hasn't published its lease set yet.
-static bool is_cant_reach_peer(const I2pSession::Error::Connect &e) {
-  auto stream = std::get_if<Sam::Error::Stream>(&e.value);
-  if (!stream)
-    return false;
-  auto status = std::get_if<Sam::Error::StreamStatus>(&stream->value);
-  return status && status->result == "CANT_REACH_PEER";
-}
-
-// Connecting to a session which was just created fails until our router finds
-// its destination.
-static tcp::socket connect_with_retry(I2pSession &session,
-                                      const I2pAddress &remote_addr,
-                                      Async yield) {
-  for (int attempt = 0; attempt < 60; ++attempt) {
-    auto socket = session.connect(remote_addr, yield);
-    if (socket)
-      return std::move(*socket);
-    if (!is_cant_reach_peer(socket.error()))
-      BOOST_FAIL("Failed to connect: " << socket.error());
-    BOOST_TEST_MESSAGE("Can't reach the server yet: " << socket.error());
-    async_sleep(1s, yield);
-  }
-  BOOST_FAIL("Failed to reach the server");
-  std::unreachable();
-}
-
 // Create a connected socket pair and pass individual sockets to the
 // corresponding jobs. I2P by its nature is less stable than local TCP, so
 // re-trying is necessary for stable tests.
