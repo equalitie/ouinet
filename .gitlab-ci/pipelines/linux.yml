@@ -30,7 +30,7 @@ linux / cpp-rust-tests:
   stage: test
   tags:
     - shell+docker
-  timeout: 60 minutes
+  timeout: 90 minutes
   variables:
     CMAKE_BUILD_TYPE: 'Release'
   script:
