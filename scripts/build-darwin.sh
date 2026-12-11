@@ -9,6 +9,10 @@ SCRIPT_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[@]}")")
 ROOT=$(cd "${SCRIPT_DIR}"/.. && pwd)
 # Possible targets: MAC_ARM64, OS64, SIMULATORARM64, COMBINED
 PLATFORM=${PLATFORM:-MAC_ARM64}
+WITH_I2PD=${WITH_I2PD:-ON}
+WITH_I2PD_EXE=OFF
+WITH_I2PD_LIB=ON
+WITH_OUISYNC=${WITH_OUISYNC:-ON}
 
 BUILD_TYPE='Debug'
 while getopts r option; do
@@ -32,11 +36,24 @@ BUNDLE_ID=ie.equalit.ouinet
 
 BOOST_VERSION=1.88.0
 
+if [ "$WITH_I2PD" == ON ]; then
+    if [ "$PLATFORM" == MAC_ARM64 ]; then
+        # i2pd exe is not supported on iOS
+        WITH_I2PD_EXE=ON
+    fi
+else
+    WITH_I2PD_EXE=OFF
+    WITH_I2PD_LIB=OFF
+fi
+
 CMAKE_CONFIG_ARGS="-GXcode \
 -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
 -DCMAKE_TOOLCHAIN_FILE='$IOS_TOOLCHAIN_PATH' \
 -DDEPLOYMENT_TARGET=14.0 \
--DBOOST_VERSION=${BOOST_VERSION}"
+-DBOOST_VERSION=${BOOST_VERSION}
+-DWITH_I2PD_EXE=${WITH_I2PD_EXE}
+-DWITH_I2PD_LIB=${WITH_I2PD_LIB}
+-DWITH_OUISYNC=${WITH_OUISYNC}"
 
 CMAKE_BUILD_ARGS="-target ALL_BUILD \
 -hideShellScriptEnvironment \
