@@ -16,7 +16,7 @@ FROM base AS builder
 # This version is a recommendation and this file has been tested to work for it,
 # but you may attempt to build other versions by overriding this argument.
 # Also see `OUINET_DOCKER_VERSION` below.
-ARG OUINET_VERSION=v1.7.1
+ARG OUINET_VERSION=v1.8.0
 ARG CMAKE_VERSION=3.31.7-linux-x86_64
 RUN git clone --recursive -b "$OUINET_VERSION" https://gitlab.com/equalitie/ouinet.git
 WORKDIR /opt/ouinet
@@ -26,11 +26,14 @@ WORKDIR /opt/ouinet
 RUN /usr/local/src/ouinet/scripts/install-cmake.sh "$CMAKE_VERSION"
 ENV PATH="/opt/cmake/cmake-$CMAKE_VERSION/bin:$PATH"
 ARG OUINET_DEBUG=no
+ARG WITH_I2PD=ON
+ARG WITH_OUISYNC=ON
 RUN \
+CMAKE_OPTS="-DWITH_I2PD=${WITH_I2PD} -DWITH_OUISYNC=${WITH_OUISYNC}"; \
 if [ $OUINET_DEBUG = yes ]; then \
-    cmake /usr/local/src/ouinet -DCMAKE_BUILD_TYPE=Debug && make -j $(nproc); \
+    cmake /usr/local/src/ouinet -DCMAKE_BUILD_TYPE=Debug ${CMAKE_OPTS} && make -j $(nproc); \
 else \
-    cmake /usr/local/src/ouinet && make -j $(nproc); \
+    cmake /usr/local/src/ouinet ${CMAKE_OPTS} && make -j $(nproc); \
 fi
 RUN cp -r /usr/local/src/ouinet/repos/ repo-templates/
 RUN \

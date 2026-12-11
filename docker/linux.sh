@@ -16,15 +16,18 @@ artifacts_extra=()
 with_ouisync=n
 host_ouisync_dir=
 with_asan=n
+with_i2pd=n
 container_name=
 image_name=
 container_duration=1d
 cmake_build_type=Debug
 android_abi=arm64-v8a
 android_publish=n
+maven_repo=
 windows_sign_artifacts=n
 sign_directory=/opt/sign
 cmake_generator="Ninja"
+check_code_format=n
 env=()
 
 source $(dirname $0)/util.sh linux
@@ -73,6 +76,9 @@ while [[ "$#" -gt 0 ]]; do
         --with-asan)
             with_asan=y
             ;;
+        --with-i2pd)
+            with_i2pd=y
+            ;;
         --artifact-dir)
             artifact_dir=$2; shift;
             mkdir -p $artifact_dir
@@ -97,6 +103,7 @@ while [[ "$#" -gt 0 ]]; do
             ;;
         --android-publish)
             android_publish=y
+            maven_repo=($2); shift
             cmake_build_type=Release
             ;;
         --windows-sign-artifacts)
@@ -107,6 +114,9 @@ while [[ "$#" -gt 0 ]]; do
             ;;
         --use-makefile-generator)
             cmake_generator="Unix Makefiles"
+            ;;
+        --check-code-format)
+            check_code_format=y
             ;;
         --clean) clean=y ;;
         *) error "Unknown option $1" ;;
@@ -183,6 +193,8 @@ function build_image (
         wget unzip openjdk-21-jdk ninja-build
         # For integration tests
         python3 python3-pip python3.13-venv python-is-python3
+        # For linting and code style checks
+        clang-format-19
     )
 
     # These would be downloaded automatically during building of Android
@@ -197,7 +209,7 @@ function build_image (
 
     # https://developer.android.com/studio#command-tools
     android_sdk_version=15859902
-    android_home=$ouinet_dir/sdk
+    android_home=$work_dir/android-sdk
 
     gradle_version=9.5.0
 
@@ -262,6 +274,7 @@ function list_artifacts_for_target_os (
         linux|windows)
             artifacts=(
                 $build_dir/client$exe_suffix
+                $build_dir/i2pd$exe_suffix
                 $build_dir/injector$exe_suffix
                 $build_dir/libasio_utp$lib_suffix
                 $build_dir/libouinet_asio$lib_suffix
@@ -295,6 +308,7 @@ function list_artifacts_for_target_os (
 
             if [[ "$with_ouisync" == y ]]; then
                 artifacts+=(
+                  $build_dir/libcpp_ouisync_common$lib_suffix
                   $build_dir/libcpp_ouisync_client$lib_suffix
                   $build_dir/libcpp_ouisync_service$lib_suffix
                 )
@@ -399,6 +413,11 @@ fi
 
 # ---
 
+### Check code format
+if [ "$check_code_format" = y ]; then
+  exe -w $ouinet_dir bash ./scripts/check-code-format.sh
+fi
+
 for target_os in ${target_oss[@]}; do
     ### Build
 
@@ -452,7 +471,10 @@ for target_os in ${target_oss[@]}; do
 
         env+=(
           ABI="$android_abi"
+          MAVEN_REPO="$maven_repo"
           WITH_OUISYNC=$([ "$with_ouisync" == y ] && echo ON || echo OFF)
+          WITH_ASAN=$([ "$with_asan" == y ] && echo ON || echo OFF)
+          WITH_I2PD=$([ "$with_i2pd" == y ] && echo ON || echo OFF)
         )
 
         if [ -n "$container_ouisync_dir" ]; then

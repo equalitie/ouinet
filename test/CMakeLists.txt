@@ -16,6 +16,8 @@ add_library(ouinet_test_utils OBJECT
     ./util/http_server.cpp
     ./util/http_client.cpp
     ./util/request_builder.cpp
+    ./util/i2p_testnet.cpp
+    ./util/i2p_tracker_server.cpp
 )
 
 ouinet_setup(TARGET ouinet_test_utils LINK ouinet_asio)
@@ -36,6 +38,10 @@ function(add_test)
     set(tmp ${OUINET_TEST_TARGETS})
     list(APPEND tmp ${ARG_TARGET})
     set(OUINET_TEST_TARGETS ${tmp} PARENT_SCOPE)
+
+    if (WITH_OUISYNC)
+        list(APPEND ARG_DEFS WITH_OUISYNC)
+    endif()
 
     if (NOT ARG_TARGET_SRC)
         set(ARG_TARGET_SRC ${ARG_TARGET}.cpp)
@@ -62,7 +68,6 @@ endfunction()
 add_test(TARGET test_cancel TYPE HEADER)
 add_test(TARGET test_promise TYPE HEADER)
 add_test(TARGET test_result TYPE HEADER)
-
 add_test(TARGET test_async)
 add_test(TARGET test_parser)
 add_test(TARGET test_cache_control)
@@ -74,6 +79,7 @@ add_test(TARGET test_scheduler)
 add_test(TARGET test_timeout_stream)
 add_test(TARGET test_response_reader)
 add_test(TARGET test_response_writer)
+add_test(TARGET test_async_datagram_buffer)
 
 if(NOT ${CMAKE_GENERATOR} STREQUAL "Xcode")
     add_test(TARGET test_client_stop)
@@ -117,6 +123,10 @@ add_test(TARGET test_atomic_temp)
 #       )
 #endif()
 
+if (WITH_OUISYNC)
+    add_test(TARGET test_transport TARGET_SRC "performance_test/test_transport.cpp")
+endif()
+
 add_test(TARGET test_bencoding)
 
 add_test(TARGET test_file_io)
@@ -130,6 +140,7 @@ add_test(TARGET test_injector)
 add_test(TARGET test_injector_resolver)
 add_test(TARGET test_dns)
 add_test(TARGET test_fetch)
+add_test(TARGET test_udp_multiplexer)
 
 add_test(TARGET test_i2p)
 add_test(TARGET test_i2p_endpoint)
@@ -138,6 +149,7 @@ add_test(TARGET test_i2p_tracker)
 
 if (WITH_OUISYNC)
     add_test(TARGET test_ouisync)
+    add_test(TARGET test_ouisync_socket)
 endif()
 
 if(UNIX AND NOT APPLE AND NOT CYGWIN)

@@ -12,6 +12,8 @@ linux / build:
       --target-os $TARGET_OS
       --artifact-dir $BUILD_PATH
       --cmake-build-type $CMAKE_BUILD_TYPE
+      --with-ouisync
+      --with-i2pd
       --artifact-extra test/bt_bep5
       $CONTAINER_ARGS
   artifacts:
@@ -28,16 +30,21 @@ linux / cpp-rust-tests:
   stage: test
   tags:
     - shell+docker
-  timeout: 30 minutes
+  timeout: 90 minutes
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
-    - >
-      ./docker/linux.sh
-      --target-os linux
-      --run-cpp-rust-tests
-      --exclude-test test_i2p
-      --exclude-test test_i2p_fetch
-      --exclude-test test_i2p_tracker
-      $CONTAINER_ARGS
+    - |
+      args=(
+        --target-os linux
+        --cmake-build-type $CMAKE_BUILD_TYPE
+        --with-ouisync
+        --with-i2pd
+        --run-cpp-rust-tests
+        # test_transport is not a Boost.Test
+        --exclude-test test_transport
+      )
+      ./docker/linux.sh "${args[@]}" $CONTAINER_ARGS
   needs:
     - job: 'linux / build'
       artifacts: false
@@ -49,10 +56,15 @@ linux / python-tests:
   timeout: 30 minutes
   tags:
     - shell+docker
+  variables:
+    CMAKE_BUILD_TYPE: 'Release'
   script:
     - >
       ./docker/linux.sh
       --target-os linux
+      --cmake-build-type $CMAKE_BUILD_TYPE
+      --with-ouisync
+      --with-i2pd
       --run-python-tests
       $CONTAINER_ARGS
   needs:

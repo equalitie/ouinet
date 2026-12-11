@@ -3,11 +3,8 @@ cmake_minimum_required (VERSION 3.13)
 include(ExternalProject)
 
 ################################################################################
-if (WITH_I2PD_EXE OR WITH_I2PD_LIB)
-    set(WITH_I2PD TRUE)
-endif()
 
-if (WITH_I2PD)
+if (WITH_I2PD_EXE OR WITH_I2PD_LIB)
     block()
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DBOOST_ASIO_SEPARATE_COMPILATION")
 
@@ -19,10 +16,10 @@ if (WITH_I2PD)
 
         set(WITH_GUI OFF)
         set(BUILD_TESTING OFF)
-    
+
         if (MINGW)
             set(WITH_STATIC ON)
-    
+
             # HACK: `find_package(ZLIB)` used by i2pd can't find pre-installed
             # zlib on msys64 for some reason.
             find_package(ZLIB QUIET)
@@ -32,18 +29,19 @@ if (WITH_I2PD)
             endif()
         endif()
     
+        message(STATUS "  adding i2pd subdir")
         add_subdirectory(./i2pd/build)
     endblock()
-    
-    if (MINGW)                                                                                                                                          
-        # mingw-w64 GCC's libstdc++.a (tinfo.o) and Boost's c++23 object files                                                                                          
-        # both emit a non-weak definition of std::type_info::operator==,                                                                                                
-        # causing a "multiple definition" link error (GCC bug 110572). Both                                                                                             
-        # definitions are identical implementations of the same standard                                                                                                
-        # function, so it's safe to let the linker keep either one.                                                                                                     
-        target_link_options(i2pd PRIVATE -Wl,--allow-multiple-definition)                                                                                               
+
+    if (MINGW)
+        # mingw-w64 GCC's libstdc++.a (tinfo.o) and Boost's c++23 object files
+        # both emit a non-weak definition of std::type_info::operator==,
+        # causing a "multiple definition" link error (GCC bug 110572). Both
+        # definitions are identical implementations of the same standard
+        # function, so it's safe to let the linker keep either one.
+        target_link_options(i2pd PRIVATE -Wl,--allow-multiple-definition)
         set(MINGW_EXTRA iphlpapi)
-    endif()     
+    endif()
 
     # We build our own boost and openssl, so make sure those are built before i2pd
     # starts building so it can use those. Normally this should be automatic, but i2pd
@@ -52,23 +50,24 @@ if (WITH_I2PD)
         add_dependencies(libi2pd built_boost)
         add_dependencies(libi2pdclient built_boost)
         add_dependencies(libi2pdlang built_boost)
+        message(STATUS " added boost deps to libi2pd")
     endif()
     if (TARGET built_openssl)
         add_dependencies(libi2pd built_openssl)
         add_dependencies(libi2pdclient built_openssl)
         add_dependencies(libi2pdlang built_openssl)
     endif()
-    
+
     if(POLICY CMP0079)
         # Allows adding the libraries below
         # https://stackoverflow.com/a/75246115/273348
         cmake_policy(SET CMP0079 NEW)
     endif()
-    
+
     target_link_libraries(libi2pd       PUBLIC ouinet_asio Boost::program_options ${MINGW_EXTRA})
     target_link_libraries(libi2pdclient PUBLIC ouinet_asio Boost::program_options Boost::json ${MINGW_EXTRA})
     target_link_libraries(libi2pdlang   PUBLIC)
-    
+
     if (ANDROID)
         target_compile_definitions(i2pd PRIVATE ANDROID_BINARY=1)
     endif()
@@ -145,7 +144,9 @@ ouinet_setup(TARGET ouinet_i2p
 )
 
 if (WITH_I2PD_EXE)
+    message(STATUS "  adding dependency i2pd to ouinet_i2p")
     add_dependencies(ouinet_i2p i2pd)
+    export(TARGETS i2pd FILE "${CMAKE_CURRENT_BINARY_DIR}/i2pd.cmake")
 endif()
 
 ################################################################################
@@ -156,6 +157,7 @@ set_target_properties(ouinet_i2p PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
+message(STATUS "setting the ouinet_i2p build dir to : ${CMAKE_BINARY_DIR}")
 
 if (WITH_I2PD_EXE)
     set_target_properties(i2pd PROPERTIES
@@ -163,29 +165,5 @@ if (WITH_I2PD_EXE)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
-endif()
-
-################################################################################
-if (WITH_I2PD AND ANDROID)
-    externalproject_add(android-ifaddrs
-        GIT_REPOSITORY https://github.com/PurpleI2P/android-ifaddrs
-        GIT_TAG 8f9a87cd8d1a9c0cd1219f1ab9ef4ad1947cae30
-        CONFIGURE_COMMAND ""
-        BUILD_COMMAND ""
-        INSTALL_COMMAND ""
-        PREFIX "android-ifaddrs"
-        BUILD_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/android-ifaddrs/src/android-ifaddrs/ifaddrs.c
-    )
-
-    target_include_directories(libi2pd
-        PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/android-ifaddrs/src/android-ifaddrs
-    )
-    add_dependencies(libi2pd android-ifaddrs)
-
-    add_library(ifaddrs STATIC
-        ${CMAKE_CURRENT_BINARY_DIR}/android-ifaddrs/src/android-ifaddrs/ifaddrs.c
-    )
-    add_dependencies(ifaddrs android-ifaddrs)
-    set_target_properties(ifaddrs PROPERTIES LINKER_LANGUAGE C)
-    target_link_libraries(libi2pd PRIVATE ifaddrs)
+    message(STATUS "setting the i2pd build dir to : ${CMAKE_BINARY_DIR}")
 endif()
