@@ -16,6 +16,7 @@
 #include <boost/filesystem/path.hpp>
 #include <expected>
 #include <iterator>
+#include <optional>
 #include <ouisync.hpp>
 #include <ouisync/file_stream.hpp>
 #include <ouisync/service.hpp>
@@ -83,7 +84,7 @@ File open_file(Repository &repo, std::string const &path, Async yield) {
   bool is_fully_loaded = false;
 
   while (true) {
-    auto file = repo.open_file(path, yield);
+    auto file = repo.open_file(path, std::nullopt, yield);
     if (file.has_value())
       return std::move(*file);
 
