@@ -155,12 +155,13 @@ void I2pTrackerClient::handshake(Async yield) {
             _session->local_addr().to_b32());
 
   for (uint32_t i = 0;; ++i) {
+    LOG_DEBUG("BEP3 tracker: handshake attempt ", i);
     auto r = send_request(handshake_target(_session->local_addr()), yield);
     if (r) {
       LOG_DEBUG("BEP3 tracker: tracker handshake successful");
       return;
     }
-    LOG_DEBUG("BEP3 tracker: handshake attempt failed; ", r.error());
+    LOG_DEBUG("BEP3 tracker: handshake attempt ", i, " failed; ", r.error());
     util::exponential_backoff(i, yield);
   }
 }

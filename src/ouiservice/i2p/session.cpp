@@ -25,7 +25,8 @@ struct I2pSession::Inner {
 
 /* static */
 std::expected<I2pSession, Error::Create>
-I2pSession::create(Sam sam, I2pDestinationKeypair keypair, Async yield) {
+I2pSession::create(Sam sam, I2pDestinationKeypair keypair, Async yield,
+                   uint8_t hop_count) {
   auto error = [](auto &&e) {
     return std::unexpected(Error::Create{std::move(e)});
   };
@@ -34,7 +35,7 @@ I2pSession::create(Sam sam, I2pDestinationKeypair keypair, Async yield) {
 
   auto id = SessionId::random();
 
-  auto c_rs = sam.create_session(id, keypair, yield);
+  auto c_rs = sam.create_session(id, keypair, yield, hop_count);
   if (!c_rs)
     return error(c_rs.error());
 
@@ -58,7 +59,8 @@ I2pSession::create(Sam sam, I2pDestinationKeypair keypair, Async yield) {
 
 /* static */
 std::expected<I2pSession, Error::Create>
-I2pSession::create(asio::ip::tcp::endpoint sam_ep, Async yield) {
+I2pSession::create(asio::ip::tcp::endpoint sam_ep, Async yield,
+                   uint8_t hop_count) {
   auto error = [](auto &&e) {
     return std::unexpected(Error::Create{std::move(e)});
   };
@@ -71,7 +73,7 @@ I2pSession::create(asio::ip::tcp::endpoint sam_ep, Async yield) {
   if (!keypair)
     return error(keypair.error());
 
-  return create(std::move(*sam), std::move(*keypair), yield);
+  return create(std::move(*sam), std::move(*keypair), yield, hop_count);
 }
 
 std::expected<asio::ip::tcp::socket, Error::Connect>

@@ -47,6 +47,7 @@
 
 #include "ouiservice.h"
 #include "ouiservice/bep5/client.h"
+#include "ouiservice/i2p/destination_keypair.h"
 #include "ouiservice/i2p/session.h"
 #include "ouiservice/multi_utp_server.h"
 #include "ouiservice/ouisync/ouisync.h"
@@ -548,18 +549,15 @@ private:
           if (!i2p_service)
             return std::unexpected(asio::error::service_not_found);
 
-          auto session = i2p_service->create_session(yield);
-
-          if (!session)
-            return std::unexpected(session.error());
+          auto running = i2p_service->await_running_state(yield);
+          if (!running)
+            return std::unexpected(asio::error::service_not_found);
 
           // Used by python test
-          {
-            auto b32 = session->local_addr().to_b32();
-            LOG_DEBUG(yield, " I2P Session created, local_addr: ", b32);
-          }
+          LOG_DEBUG(yield, " I2P Session created, local_addr: ",
+                    running->session->local_addr().to_b32());
 
-          return std::make_shared<I2pSession>(std::move(*session));
+          return running->session;
         });
 
     return *_i2p_session_create;

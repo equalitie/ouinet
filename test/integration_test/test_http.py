@@ -1008,8 +1008,6 @@ async def test_bep3_cache_over_i2p(http_server, log, content_length):
         ],
     )
 
-    await wait_for_benchmark(client, TestFixtures.I2P_SERVICE_READY_REGEX)
-
     await wait_for_benchmark(client, TestFixtures.TCP_CLIENT_PORT_READY_REGEX)
 
     # Wait for I2P tunnel to be ready (needed for BEP3 tracker communication)

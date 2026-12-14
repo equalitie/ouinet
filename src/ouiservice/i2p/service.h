@@ -1,6 +1,7 @@
 #pragma once
 
 #include "api.h"
+#include "destination_keypair.h"
 #include "namespaces.h"
 
 #include <boost/asio/any_io_executor.hpp>
@@ -57,18 +58,28 @@ public:
     std::optional<ConfigExternal> ext;
     std::optional<ConfigI2pdExe> i2pd_exe;
     std::optional<ConfigI2pdLib> i2pd_lib;
+    // If set, the service loads the keypair from this file on startup and
+    // stores a freshly generated one back when no stored one is found.
+    std::optional<fs::path> identity_keypair_path;
+    // Paths for the two health-check session keypairs (each a single-keypair
+    // JSON file).  May be absent if persistence is not needed.
+    std::optional<fs::path> health_check_session_a_path;
+    std::optional<fs::path> health_check_session_b_path;
+    // After this many consecutive failed i2p health-check rounds,
+    // the service tears down and respawns the underlying i2pd.
+    // 0 disables the restart completely
+    size_t hc_fails_before_i2pd_restart = 0;
   };
 
   struct State {
     struct Starting {};
-    struct PerformingHealthCheck {};
     struct Running {
       asio::ip::tcp::endpoint sam_endpoint;
+      std::shared_ptr<I2pSession> session;
     };
     struct Aborted {};
 
-    using Alternatives =
-        std::variant<Starting, PerformingHealthCheck, Running, Aborted>;
+    using Alternatives = std::variant<Starting, Running, Aborted>;
 
     template <class V>
       requires(!std::is_same_v<V, State> &&

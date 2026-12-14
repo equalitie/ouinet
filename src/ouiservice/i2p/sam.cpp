@@ -144,7 +144,8 @@ Sam::invoke(const std::string &request, Async yield) {
 
 std::expected<I2pAddress, Error::CreateSession>
 Sam::create_session(SessionId const &session_id,
-                    const I2pDestinationKeypair &keypair, Async yield) {
+                    const I2pDestinationKeypair &keypair, Async yield,
+                    uint8_t hop_count) {
   auto error = [](auto e) {
     return std::unexpected(Error::CreateSession{std::move(e)});
   };
@@ -153,7 +154,10 @@ Sam::create_session(SessionId const &session_id,
                         " STYLE=STREAM"
                         " ID=" +
                         session_id.value + " DESTINATION=" + keypair.priv +
-                        " i2cp.leaseSetEncType=4,0";
+                        " i2cp.leaseSetEncType=4,0"
+                        " inbound.length=" +
+                        std::to_string(hop_count) +
+                        " outbound.length=" + std::to_string(hop_count);
 
   auto response = invoke(request, yield);
   if (!response)
