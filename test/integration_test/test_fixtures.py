@@ -3,6 +3,7 @@
 
 # Constants used in the test
 import logging
+import os
 
 
 class TestFixtures:
@@ -21,6 +22,7 @@ class TestFixtures:
     BEP3_CACHE_TIMEOUT = I2P_TRANSPORT_TIMEOUT + BEP5_CACHE_TIMEOUT
 
     #BEP3_TRACKER_ID = "z2tfkf4t23gig3nfybnat2qarjl2f7dctcj63khfluqt2fdoikpa.b32.i2p" #Zzzot
+    #BEP3_TRACKER_ID = "w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p" #dg2 famous tracker
     BEP3_TRACKER_ID = "2rkpwc6l5phjeqdxyjodbkia4b6w44vh6wemzo3hdu6ycfmraaiq.b32.i2p" #opentracker-i2p
 
     TEST_TIMEOUT = {
@@ -55,6 +57,7 @@ class TestFixtures:
 
     I2P_INJECTOR_NAME = "i2p_injector"
     I2P_SERVICE_READY_REGEX = r"[\s\S]*Self connection passed. SAM endpoint:\s*(\S+)$"
+    I2P_HC_SELF_CONN_FAIL_REGEX = r"[\s\S]*Health check failed in self connection[\s\S]*"
     I2P_TUNNEL_READY_REGEX = r"[\s\S]*I2P Session created, local_addr:\s*(\S+)$"
     I2P_ANNOUNCER_ANNOUNCED_REGEX = r"[\s\S]*BEP3 announced\s*(\S+)$"
 
@@ -84,6 +87,27 @@ class TestFixtures:
 
     I2P_ANON_TUNNEL_HOP_COUNT = 3
     I2P_FAST_TUNNEL_HOP_COUNT = 1
+
+    # I2P health-check benchmark (test_i2p_health_check_bench).
+    I2P_HC_BENCH_RUNS = 10
+    I2P_HC_BENCH_PER_RUN_TIMEOUT_S = 15 * 60
+    # Keep /tmp/ouinet_python_test between iterations so identity + HC
+    # keypairs are reused. False = cold boot each iteration.
+    I2P_HC_BENCH_KEEP_REPO_BETWEEN_ITERATIONS = True
+
+    # External I2P injector used by test_i2p_transport_external_injector.
+    I2P_EXTERNAL_INJECTOR_B32 = "pp5iz5tqejgqgutclghxguqhcaklf6oanmfpt5x7mbphdijqtzva.b32.i2p"
+    I2P_EXTERNAL_INJECTOR_PUBLIC_KEY = "111897ee030d7a8f475adce064f07f72b71ec628d8273f42dcb28f1f4a0cca3f"
+    # Proxy credentials for the external injector, in "user:password" form.
+    # Read from the environment passed, e.g.
+    #   OUINET_INJECTOR_CREDENTIALS=user:password python -m pytest ...
+    I2P_EXTERNAL_INJECTOR_CREDENTIALS = os.environ.get(
+        "OUINET_INJECTOR_CREDENTIALS", ""
+    )
+    # Public URL fetched through the external injector in
+    # test_i2p_transport_external_injector; must be reachable from the
+    # injector
+    I2P_EXTERNAL_INJECTOR_PROBE_URL = "http://example.org/"
 
     # X-Ouinet-Route header values that force a specific transport for a
     # request. Route::choose (src/route.cpp) defaults to Bep5Http when no

@@ -286,6 +286,10 @@ class OuinetProcess(object):
     def callbacks(self):
         return self._proc_protocol.benchmarks
 
+    @property
+    def regex_counters(self):
+        return self._proc_protocol.regex_counters
+
 
 class OuinetClient(OuinetProcess):
     def __init__(self, client_config: OuinetConfig):
