@@ -49,12 +49,13 @@ windows / cpp-rust-tests:
         --exclude-test test_i2p_tracker
         # test_transport is not a Boost.Test
         --exclude-test test_transport
-        # test_ouisync and test_ouisync_socket are excluded because under wine
-        # Ouisync can't bind its QUIC listeners (quinn-udp fails with
-        # WSAEOPNOTSUPP / WSAENOPROTOOPT), so the test's peers never connect.
-        # See https://github.com/quinn-rs/quinn/issues/2796
+        # test_ouisync, test_ouisync_socket and test_ouisync_dht are excluded
+        # because under wine Ouisync can't bind its QUIC listeners (quinn-udp
+        # fails with WSAEOPNOTSUPP / WSAENOPROTOOPT), so the test's peers never
+        # connect. See https://github.com/quinn-rs/quinn/issues/2796
         --exclude-test test_ouisync
         --exclude-test test_ouisync_socket
+        --exclude-test test_ouisync_dht
       )
       ./docker/linux.sh "${args[@]}" $CONTAINER_ARGS
   needs:

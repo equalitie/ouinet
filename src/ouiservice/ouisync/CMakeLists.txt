@@ -19,7 +19,7 @@ if (WITH_OUISYNC)
         FetchContent_Declare(
             ouisync
             GIT_REPOSITORY "https://github.com/equalitie/ouisync"
-            GIT_TAG        "3b7c72556bf2211c69b3c6453674d4f2bd647920"
+            GIT_TAG        "5762a9897e21e75c19c185f59a85282d447bae5d"
         )
 
         FetchContent_MakeAvailable(ouisync)
@@ -41,6 +41,7 @@ if (WITH_OUISYNC)
         ouinet_ouisync
         EXCLUDE_FROM_ALL
         OBJECT
+        "./dht.cpp"
         "./error.cpp"
         "./ouisync.cpp"
         "./socket.cpp"
@@ -70,8 +71,7 @@ else()
         ouinet_ouisync
         EXCLUDE_FROM_ALL
         OBJECT
-        "ouisync_noop.cpp"
-        "socket_noop.cpp"
+        "noop.cpp"
     )
     ouinet_setup(TARGET ouinet_ouisync
         # TODO: `ouinet_rs` is only because `ouisync.h` includes some

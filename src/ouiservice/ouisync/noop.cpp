@@ -1,6 +1,54 @@
+// Implementation used when Ouisync is disabled (`WITH_OUISYNC=OFF`).
+
+#include "ouisync.h"
 #include "socket.h"
 
 namespace ouinet::ouisync_service {
+
+//------------------------------------------------------------------------------
+// Ouisync
+
+Ouisync::Ouisync(const util::AsioExecutor &exec, boost::filesystem::path,
+                 std::string page_index_token,
+                 std::vector<boost::asio::ip::udp::endpoint>)
+    : _impl_cv(exec), _sockets_cv(exec) {}
+
+[[nodiscard]]
+sys::error_code Ouisync::start(Async) {
+  return asio::error::operation_not_supported;
+}
+
+void Ouisync::stop() {}
+
+bool Ouisync::is_running() const { return false; }
+
+[[nodiscard]]
+std::expected<Session, sys::error_code>
+Ouisync::load(const CacheOuisyncRetrieveRequest &, Async) {
+  return std::unexpected(asio::error::operation_not_supported);
+}
+
+[[nodiscard]]
+std::expected<std::vector<asio_utp::udp_multiplexer>, sys::error_code>
+Ouisync::network_sockets(Async) {
+  return std::unexpected(asio::error::operation_not_supported);
+}
+
+[[nodiscard]]
+std::expected<std::shared_ptr<bittorrent::DhtBase>, sys::error_code>
+Ouisync::make_dht(const bittorrent::bootstrap::Config &, bool, Async) {
+  return std::unexpected(asio::error::operation_not_supported);
+}
+
+sys::error_code Ouisync::wait_for_impl(Async) {
+  return asio::error::operation_not_supported;
+}
+
+void init_log() {}
+bool is_implemented() { return false; }
+
+//------------------------------------------------------------------------------
+// OuisyncSocket
 
 // NOTE: using `std::unreachable` in this code because an instance
 // of `OuisyncSocket` can't be created when `WITH_OUISYNC=OFF`.
@@ -13,6 +61,12 @@ OuisyncSocket::~OuisyncSocket() {}
 /* static */
 std::expected<OuisyncSocket, boost::system::error_code>
 OuisyncSocket::open(ouisync::Session &, boost::asio::ip::udp, Async) {
+  return std::unexpected(asio::error::operation_not_supported);
+}
+
+/* static */
+std::expected<std::vector<OuisyncSocket>, boost::system::error_code>
+OuisyncSocket::open_all(ouisync::Session &, Async) {
   return std::unexpected(asio::error::operation_not_supported);
 }
 

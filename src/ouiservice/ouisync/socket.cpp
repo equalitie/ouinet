@@ -23,8 +23,7 @@ namespace ouinet::ouisync_service {
 
 static constexpr size_t buffer_size = 512 * 1024;
 
-static std::optional<ip::udp::endpoint>
-parse_quic_endpoint(const std::string &s) {
+std::optional<ip::udp::endpoint> parse_quic_endpoint(const std::string &s) {
   // PROTO/IP:PORT
 
   auto i_slash = s.find('/');
@@ -222,6 +221,23 @@ OuisyncSocket::open(ouisync::Session &session, ip::udp proto, Async yield) {
   return OuisyncSocket(
       std::make_shared<State>(ex, std::move(inner), *local_endpoint),
       yield.trace());
+}
+
+std::expected<std::vector<OuisyncSocket>, boost::system::error_code>
+OuisyncSocket::open_all(ouisync::Session &session, Async yield) {
+  std::vector<OuisyncSocket> sockets;
+  sockets.reserve(2);
+
+  for (auto proto : {ip::udp::v4(), ip::udp::v6()}) {
+    auto socket = open(session, proto, yield);
+    if (socket) {
+      sockets.push_back(std::move(*socket));
+    } else if (socket.error() != asio::error::no_protocol_option) {
+      return std::unexpected(socket.error());
+    }
+  }
+
+  return sockets;
 }
 
 const OuisyncSocket::executor_type &OuisyncSocket::get_executor() {

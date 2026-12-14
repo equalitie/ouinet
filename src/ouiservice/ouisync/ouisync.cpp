@@ -4,6 +4,7 @@
 #include "error.h"
 #include "generic_stream.h"
 #include "http_util.h"
+#include "ouiservice/ouisync/dht.h"
 #include "ouiservice/ouisync/socket.h"
 #include "ouisync/error.hpp"
 #include "util/async.h"
@@ -125,10 +126,15 @@ struct Ouisync::Impl {
   using Sites = std::map<std::string, std::shared_ptr<ouisync::Repository>>;
 
   ouisync::Service service;
-  ouisync::Session session;
+  // Shared so that `OuisyncDht` can hold a weak reference to it.
+  std::shared_ptr<ouisync::Session> session;
   std::optional<ouisync::Repository> page_index;
   Sites sites;
   bool can_mount; // Whether Ouisync was compiled with mount support
+
+  // Opened lazily by `Ouisync::network_sockets`.
+  std::optional<std::vector<asio_utp::udp_multiplexer>> sockets = {};
+  bool sockets_opening = false;
 
   std::shared_ptr<Repository> resolve(std::string repo_name, Async yield) {
     assert(page_index);
@@ -144,7 +150,7 @@ struct Ouisync::Impl {
     auto token_vec = unwrap(file.read(0, len, yield));
     auto token = ShareToken{std::string(token_vec.begin(), token_vec.end())};
 
-    auto repo = open_or_create_repo(session, repo_name, token, yield);
+    auto repo = open_or_create_repo(*session, repo_name, token, yield);
     set_repo_defaults(repo, can_mount, yield);
     auto repo_ptr = std::make_shared<Repository>(std::move(repo));
 
@@ -159,7 +165,8 @@ Ouisync::Ouisync(const util::AsioExecutor &exec, fs::path service_dir,
                  std::vector<asio::ip::udp::endpoint> bind)
     : _service_dir(std::move(service_dir)), _store_dir(_service_dir / "store"),
       _mount_dir(_service_dir / "mount"), _bind(std::move(bind)),
-      _page_index_token(std::move(page_index_token)), _impl_cv(exec) {
+      _page_index_token(std::move(page_index_token)), _impl_cv(exec),
+      _sockets_cv(exec) {
   if (_bind.empty()) {
     _bind.push_back({boost::asio::ip::address_v4::any(), 0});
     _bind.push_back({boost::asio::ip::address_v6::any(), 0});
@@ -194,11 +201,12 @@ sys::error_code Ouisync::start(Async yield) {
       set_repo_defaults(page_index.value(), mount_r.has_value(), yield);
     }
 
-    _impl = std::make_shared<Impl>(Impl{std::move(service),
-                                        std::move(session),
-                                        std::move(page_index),
-                                        {},
-                                        mount_r.has_value()});
+    _impl = std::make_shared<Impl>(
+        Impl{std::move(service),
+             std::make_shared<ouisync::Session>(std::move(session)),
+             std::move(page_index),
+             {},
+             mount_r.has_value()});
     _impl_cv.notify();
 
     return sys::error_code();
@@ -289,33 +297,134 @@ Ouisync::load(const CacheOuisyncRetrieveRequest &rq, Async yield) {
   }
 }
 
-std::expected<std::vector<OuisyncSocket>, sys::error_code>
-Ouisync::open_network_sockets(Async yield) {
+sys::error_code Ouisync::wait_for_impl(Async yield) {
   while (!_impl) {
     auto result = _impl_cv.wait(yield);
     if (!result) {
-      return std::unexpected(result.error());
+      return result.error();
+    }
+  }
+  return {};
+}
+
+std::expected<std::vector<asio_utp::udp_multiplexer>, sys::error_code>
+Ouisync::network_sockets(Async yield) {
+  if (auto ec = wait_for_impl(yield)) {
+    return std::unexpected(ec);
+  }
+
+  // Keep the impl alive in case `stop` is called while we're waiting.
+  auto impl = _impl;
+
+  // Only one coroutine opens the sockets, the others wait for it.
+  while (impl->sockets_opening) {
+    if (auto r = _sockets_cv.wait(yield); !r) {
+      return std::unexpected(r.error());
     }
   }
 
-  std::vector<OuisyncSocket> sockets;
-  sockets.reserve(2);
-
-  auto v4 = OuisyncSocket::open(_impl->session, asio::ip::udp::v4(), yield);
-  if (v4) {
-    sockets.push_back(std::move(*v4));
-  } else if (v4.error() != asio::error::no_protocol_option) {
-    return std::unexpected(v4.error());
+  if (impl->sockets) {
+    return *impl->sockets;
   }
 
-  auto v6 = OuisyncSocket::open(_impl->session, asio::ip::udp::v6(), yield);
-  if (v6) {
-    sockets.push_back(std::move(*v6));
-  } else if (v6.error() != asio::error::no_protocol_option) {
-    return std::unexpected(v6.error());
+  impl->sockets_opening = true;
+
+  // Reset the flag and wake up the waiters even if this throws (e.g.,
+  // `Async::Cancelled`), so that one of them can retry.
+  struct Finish {
+    Impl &impl;
+    ConditionVariable &cv;
+    ~Finish() {
+      impl.sockets_opening = false;
+      cv.notify();
+    }
+  } finish{*impl, _sockets_cv};
+
+  auto ouisync_sockets = OuisyncSocket::open_all(*impl->session, yield);
+  if (!ouisync_sockets) {
+    return std::unexpected(ouisync_sockets.error());
   }
+
+  std::vector<asio_utp::udp_multiplexer> sockets;
+  sockets.reserve(ouisync_sockets->size());
+
+  for (auto &ouisync_socket : *ouisync_sockets) {
+    asio_utp::udp_multiplexer socket(yield.get_executor());
+    socket.bind(std::make_unique<OuisyncSocket>(std::move(ouisync_socket)));
+    sockets.push_back(std::move(socket));
+  }
+
+  impl->sockets = sockets;
 
   return sockets;
+}
+
+// Formats a bootstrap address as `HOST:PORT` as expected by
+// `ouisync::Session::set_dht_routers`, using the default port if the address
+// has none.
+static std::string dht_router_str(const bittorrent::bootstrap::Address &addr) {
+  namespace bs = bittorrent::bootstrap;
+
+  struct Visitor {
+    std::string operator()(const asio::ip::udp::endpoint &ep) const {
+      return util::str(bs::Address(ep));
+    }
+
+    std::string operator()(const asio::ip::address &a) const {
+      return util::str(
+          bs::Address(asio::ip::udp::endpoint(a, bs::default_port)));
+    }
+
+    std::string operator()(const std::string &host) const {
+      // Host names never contain a colon, so one means there's a port.
+      if (host.find(':') != std::string::npos) {
+        return host;
+      }
+      return util::str(host, ":", bs::default_port);
+    }
+  };
+
+  return boost::apply_visitor(Visitor{}, addr);
+}
+
+std::expected<std::shared_ptr<bittorrent::DhtBase>, sys::error_code>
+Ouisync::make_dht(const bittorrent::bootstrap::Config &bootstrap,
+                  bool allow_local, Async yield) {
+  auto sockets = network_sockets(yield);
+  if (!sockets) {
+    return std::unexpected(sockets.error());
+  }
+
+  if (sockets->empty()) {
+    // No QUIC listener is bound.
+    return std::unexpected(asio::error::no_protocol_option);
+  }
+
+  // `network_sockets` already waited for `_impl`, but `stop` might have been
+  // called since.
+  if (!_impl) {
+    return std::unexpected(asio::error::not_connected);
+  }
+
+  // Keep the session alive in case `stop` is called while we're configuring.
+  auto session = _impl->session;
+
+  std::vector<std::string> routers;
+  for (const auto &addr : bootstrap.collect()) {
+    routers.push_back(dht_router_str(addr));
+  }
+
+  if (auto r = session->set_dht_routers(routers, yield); !r) {
+    return std::unexpected(r.error());
+  }
+
+  if (auto r = session->set_local_dht_enabled(allow_local, yield); !r) {
+    return std::unexpected(r.error());
+  }
+
+  return std::make_shared<OuisyncDht>(yield.get_executor(), session,
+                                      std::move(*sockets),
+                                      yield.trace().tag("ouisync_dht"));
 }
 
 bool Ouisync::is_running() const { return _impl != nullptr; }
