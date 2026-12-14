@@ -5,6 +5,9 @@
 #include "namespaces.h"
 #include "util/async.h"
 #include "util/wait_condition.h"
+#include <boost/asio/any_completion_handler.hpp>
+#include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/spawn.hpp>
 #include <boost/asio/steady_timer.hpp>
 
@@ -196,5 +199,145 @@ BOOST_AUTO_TEST_CASE(supress_cancel) {
 
     BOOST_REQUIRE(completed);
     BOOST_REQUIRE(cancelled);
+  });
+}
+
+// Spawns `wait` in a child coroutine using a copy of `yield` (so that
+// cancelling it doesn't cancel `yield`), cancels the copy once `wait` has
+// started and checks that `wait` was interrupted by `Async::Cancelled`. The
+// operations started by `wait` must not be cancelled by anything other than
+// the per-operation cancellation slot of `Async`. They should take long
+// enough for the test to fail when they aren't cancelled.
+template <class F> void check_cancels(const Async &yield, F wait) {
+  auto exec = yield.get_executor();
+  WaitCondition wc(exec);
+
+  auto y = yield;
+
+  bool started = false;
+  bool cancelled = false;
+
+  y.spawn([&, lock = wc.lock()](Async yield) {
+    started = true;
+    try {
+      wait(yield);
+    } catch (const Async::Cancelled &) {
+      cancelled = true;
+      throw;
+    }
+  });
+
+  BOOST_REQUIRE(started);
+
+  auto start = std::chrono::steady_clock::now();
+  y.cancel();
+  unwrap(wc.wait(yield));
+
+  BOOST_CHECK(cancelled);
+  BOOST_CHECK_LT(std::chrono::steady_clock::now() - start, 5s);
+}
+
+BOOST_AUTO_TEST_CASE(per_operation_cancel_timer) {
+  async_test([](Async yield) {
+    check_cancels(yield, [](Async yield) {
+      asio::steady_timer timer(yield.get_executor());
+      timer.expires_after(30s);
+      (void)timer.async_wait(yield);
+    });
+  });
+}
+
+BOOST_AUTO_TEST_CASE(per_operation_cancel_channel) {
+  async_test([](Async yield) {
+    asio::experimental::channel<void(sys::error_code, int)> channel(
+        yield.get_executor());
+
+    check_cancels(yield,
+                  [&](Async yield) { (void)channel.async_receive(yield); });
+  });
+}
+
+// Operation which stores its handler type-erased in `any_completion_handler`
+// (as the Ouisync bindings do) and completes only when cancelled.
+template <class Token>
+auto wait_for_cancel(const asio::any_io_executor &exec, Token &&token) {
+  return asio::async_initiate<Token, void(sys::error_code)>(
+      [exec](asio::any_completion_handler<void(sys::error_code)> handler) {
+        auto slot = handler.get_cancellation_slot();
+        BOOST_REQUIRE(slot.is_connected());
+
+        auto shared = std::make_shared<decltype(handler)>(std::move(handler));
+
+        slot.assign([exec, shared](asio::cancellation_type) {
+          if (!*shared) {
+            return;
+          }
+          asio::post(exec, [h = std::move(*shared)]() mutable {
+            std::move(h)(asio::error::operation_aborted);
+          });
+        });
+      },
+      token);
+}
+
+BOOST_AUTO_TEST_CASE(per_operation_cancel_any_completion_handler) {
+  async_test([](Async yield) {
+    check_cancels(yield, [](Async yield) {
+      (void)wait_for_cancel(yield.get_executor(), yield);
+    });
+  });
+}
+
+// The handler passed to operations exposes the per-operation slot.
+BOOST_AUTO_TEST_CASE(per_operation_cancel_handler_slot) {
+  async_test([](Async yield) {
+    bool connected = false;
+
+    asio::async_initiate<Async, void()>(
+        [&](auto handler) {
+          connected =
+              asio::get_associated_cancellation_slot(handler).is_connected();
+          asio::post(asio::get_associated_executor(handler),
+                     std::move(handler));
+        },
+        yield);
+
+    BOOST_CHECK(connected);
+  });
+}
+
+BOOST_AUTO_TEST_CASE(associated_cancellation_slot) {
+  static_assert(std::is_same_v<asio::associated_cancellation_slot_t<Async>,
+                               asio::cancellation_slot>);
+
+  async_test([](Async yield) {
+    auto y1 = yield;
+    auto y2 = y1;
+
+    std::optional<asio::cancellation_type> fired1;
+    std::optional<asio::cancellation_type> fired2;
+
+    auto slot1 = asio::get_associated_cancellation_slot(y1);
+    BOOST_REQUIRE(slot1.is_connected());
+    slot1.assign([&](asio::cancellation_type type) { fired1 = type; });
+
+    // Moving keeps the slot working.
+    auto y3 = std::move(y2);
+    auto slot3 = asio::get_associated_cancellation_slot(y3);
+    BOOST_REQUIRE(slot3.is_connected());
+    slot3.assign([&](asio::cancellation_type type) { fired2 = type; });
+
+    auto y4 = std::move(y3);
+
+    // `y4` is a copy of `y1` (moved through `y3`), so cancelling it must not
+    // fire `y1`'s slot.
+    y4.cancel();
+    BOOST_CHECK(!fired1);
+    BOOST_REQUIRE(fired2);
+    BOOST_CHECK(*fired2 == asio::cancellation_type::total);
+
+    y1.cancel();
+    BOOST_REQUIRE(fired1);
+    BOOST_CHECK(*fired1 == asio::cancellation_type::total);
   });
 }

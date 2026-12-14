@@ -7,9 +7,11 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/async_result.hpp>
+#include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/spawn.hpp>
 
 #include <expected>
+#include <memory>
 #include <type_traits>
 
 namespace ouinet {
@@ -19,6 +21,15 @@ namespace ouinet {
 // pass both to every function. But more importantly, `Async` is "cancel
 // aware", meaning that we no longer need to check whether the operation has
 // been cancelled explicitly.
+//
+// `Async` also supports asio's per-operation cancellation: operations started
+// with an `Async` completion token get a cancellation slot that emits
+// `cancellation_type::total` when the `Cancel` fires. `total` because the
+// result of a cancelled operation is discarded (`Async::Cancelled` is thrown
+// instead), so the caller couldn't learn about any partial side effects.
+// Operations that support only `terminal` or `partial` cancellation (e.g.,
+// `asio::async_read` or `asio::async_write`) are therefore not interrupted:
+// they run to completion and then `Async::Cancelled` is thrown.
 //
 // Finally, `Async` does not support the `operator[]` for returning errors.
 // Instead, async operations using `Async` return `std::expected` with the
@@ -39,6 +50,7 @@ public:
   };
 
   using executor_type = asio::any_io_executor;
+  using cancellation_slot_type = asio::cancellation_slot;
 
 private:
   template <class F>
@@ -57,7 +69,11 @@ public:
   Async(Async &&) = default;
   Async &operator=(Async &&) = default;
 
-  Async(const Async &) = default;
+  // Not defaulted because the copy gets its own (child) `Cancel` and
+  // therefore must not share the cancellation slot state with `other`.
+  Async(const Async &other)
+      : _asio_yield(other._asio_yield), _trace(other._trace),
+        _cancel(other._cancel) {}
 
   Trace trace() const { return _trace; }
 
@@ -91,6 +107,25 @@ public:
   void cancel() { _cancel(); }
 
   const Cancel &get_cancel() const { return _cancel; }
+
+  // Cancellation slot which emits `cancellation_type::total` when this
+  // `Async` gets cancelled. Makes `asio::get_associated_cancellation_slot`
+  // work on `Async`. Operations started with `Async` as the completion token
+  // don't need it: they get a slot of their own (see `async_result` below).
+  //
+  // NOTE: The slot doesn't fire if this `Async` was already cancelled before
+  // this function was first called.
+  cancellation_slot_type get_cancellation_slot() const {
+    if (!_slot_state) {
+      _slot_state = std::make_unique<SlotState>();
+      _slot_state->connection =
+          const_cast<Cancel &>(_cancel).connect([state = _slot_state.get()] {
+            state->signal.emit(asio::cancellation_type::total);
+          });
+    }
+
+    return _slot_state->signal.slot();
+  }
 
   bool is_cancelled() const { return _cancel; }
 
@@ -134,9 +169,18 @@ private:
   template <typename, asio::completion_signature...>
   friend class ::boost::asio::async_result;
 
+  struct SlotState {
+    asio::cancellation_signal signal;
+    Cancel::Connection connection;
+  };
+
   asio::yield_context _asio_yield;
   Trace _trace;
   Cancel _cancel;
+  // Created lazily by `get_cancellation_slot`. Heap allocated so that its
+  // address (captured by the `Cancel` connection) survives moves. Must be
+  // declared after `_cancel` so it's destroyed (and disconnected) first.
+  mutable std::unique_ptr<SlotState> _slot_state;
 };
 
 static_assert(
@@ -250,18 +294,28 @@ template <typename Handler, typename Sig> struct Wrap;
 
 template <typename Handler> struct Wrap<Handler, void()> {
   using executor_type = asio::associated_executor_t<Handler>;
+  using cancellation_slot_type = asio::cancellation_slot;
 
   Handler handler;
+  // Slot of the per-operation signal created in
+  // `async_result<ouinet::Async>::async_initiate_impl`.
+  asio::cancellation_slot slot;
 
   void operator()() { handler(); }
 
   executor_type get_executor() const { return handler.get_executor(); }
+
+  cancellation_slot_type get_cancellation_slot() const noexcept { return slot; }
 };
 
 template <typename Handler, IsEc E> struct Wrap<Handler, void(E)> {
   using executor_type = asio::associated_executor_t<Handler>;
+  using cancellation_slot_type = asio::cancellation_slot;
 
   Handler handler;
+  // Slot of the per-operation signal created in
+  // `async_result<ouinet::Async>::async_initiate_impl`.
+  asio::cancellation_slot slot;
 
   void operator()(boost::system::error_code ec) {
     if (!ec) {
@@ -273,13 +327,19 @@ template <typename Handler, IsEc E> struct Wrap<Handler, void(E)> {
   }
 
   executor_type get_executor() const { return handler.get_executor(); }
+
+  cancellation_slot_type get_cancellation_slot() const noexcept { return slot; }
 };
 
 template <typename Handler, IsEc E, typename T>
 struct Wrap<Handler, void(E, T)> {
   using executor_type = asio::associated_executor_t<Handler>;
+  using cancellation_slot_type = asio::cancellation_slot;
 
   Handler handler;
+  // Slot of the per-operation signal created in
+  // `async_result<ouinet::Async>::async_initiate_impl`.
+  asio::cancellation_slot slot;
 
   void operator()(boost::system::error_code ec, T arg) {
     if (!ec) {
@@ -291,6 +351,8 @@ struct Wrap<Handler, void(E, T)> {
   }
 
   executor_type get_executor() const { return handler.get_executor(); }
+
+  cancellation_slot_type get_cancellation_slot() const noexcept { return slot; }
 };
 } // namespace detail
 
@@ -330,13 +392,34 @@ private:
 
     using OurSig = typename detail::ChangeSig<Signature>::type;
 
+    // Per-operation cancellation: emit on `signal` when the `Cancel` fires.
+    //
+    // A `Cancel` that has already fired doesn't fire new connections, so an
+    // operation started with an already cancelled `Async` is not interrupted
+    // (it runs to completion and then `Async::Cancelled` is thrown). Starting
+    // operations with a cancelled `Async` is considered a bug anyway.
+    //
+    // These live on the coroutine stack, which is fine because with
+    // `yield_context` this function returns only after the operation
+    // completes. `connection` is declared after `signal` so it's destroyed
+    // (and disconnected) first.
+    cancellation_signal signal;
+    auto connection = const_cast<ouinet::Cancel &>(token._cancel).connect([&] {
+      signal.emit(cancellation_type::total);
+    });
+
     return async_initiate<yield_context, OurSig>(
-        [init = std::forward<Initiation>(initiation)](
+        [&, init = std::forward<Initiation>(initiation)](
             auto &&handler, auto &&...call_args) mutable {
           std::move(init)(
               detail::Wrap<std::decay_t<decltype(handler)>, Signature>{
-                  std::forward<decltype(handler)>(handler)},
+                  std::forward<decltype(handler)>(handler), signal.slot()},
               std::forward<decltype(call_args)>(call_args)...);
+
+          // NOTE: Don't touch anything captured by reference past this
+          // point: `yield_context` runs this outside of the coroutine, and
+          // if the operation completes inline the coroutine may resume and
+          // finish (freeing its stack) before `init` returns.
         },
         asio_yield, std::forward<Args>(args)...);
   }
