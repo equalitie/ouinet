@@ -19,7 +19,7 @@ if (WITH_OUISYNC)
         FetchContent_Declare(
             ouisync
             GIT_REPOSITORY "https://github.com/equalitie/ouisync"
-            GIT_TAG        "254debf70ae21c951355ed3be6fdbe259e39e2fa"
+            GIT_TAG        "3b7c72556bf2211c69b3c6453674d4f2bd647920"
         )
 
         FetchContent_MakeAvailable(ouisync)
