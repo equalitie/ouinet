@@ -52,12 +52,6 @@ public:
   using executor_type = asio::any_io_executor;
   using cancellation_slot_type = asio::cancellation_slot;
 
-private:
-  template <class F>
-  using DeprecatedApiResult =
-      std::invoke_result_t<F, Trace, Cancel, asio::yield_context>;
-
-public:
   explicit Async(asio::yield_context asio_yield, Trace trace = {})
       : _asio_yield(asio_yield), _trace(std::move(trace)) {}
 
@@ -140,30 +134,6 @@ public:
   // For running legacy API, try not to use it unless you feel confident in
   // re-implementing the cancellation throwing logic.
   asio::yield_context asio_yield() const { return _asio_yield; }
-
-  template <class F>
-    requires(!std::same_as<DeprecatedApiResult<F>, void>)
-  [[nodiscard]]
-  std::expected<DeprecatedApiResult<F>, sys::error_code> call_deprecated(F f) {
-    sys::error_code ec;
-    auto ret = f(_trace, _cancel, _asio_yield[ec]);
-    if (_cancel)
-      throw Cancelled();
-    if (ec)
-      return std::unexpected(ec);
-    return ret;
-  }
-
-  template <class F>
-    requires(std::same_as<DeprecatedApiResult<F>, void>)
-  [[nodiscard]]
-  sys::error_code call_deprecated(F f) {
-    sys::error_code ec;
-    f(_trace, _cancel, _asio_yield[ec]);
-    if (_cancel)
-      throw Cancelled();
-    return ec;
-  }
 
 private:
   template <typename, asio::completion_signature...>
