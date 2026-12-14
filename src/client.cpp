@@ -260,6 +260,25 @@ public:
 
     if (_bt_dht_builder) {
       bt_dht = (*_bt_dht_builder)();
+    } else if (_config.ouisync_config().transport) {
+      // With the Ouisync transport, the UDP sockets are owned by Ouisync,
+      // which also runs its own DHT on them. Use that DHT instead of running
+      // another one on the same sockets. Ouisync also does its own UPnP port
+      // mapping, so the setup below isn't needed.
+      assert(_ouisync);
+
+      auto dht = _ouisync->make_dht(
+          bt::bootstrap::Config()
+              .with_default(!_config.bt_bootstrap_no_default())
+              .with_extras(_config.bt_bootstrap_extras()),
+          _config.bt_allow_martians(), yield);
+      if (!dht) {
+        LOG_ERROR(yield, " Failed to create Ouisync DHT: ", dht.error());
+        return std::unexpected(dht.error());
+      }
+
+      _bt_dht = std::move(*dht);
+      return _bt_dht;
     } else {
       auto dht = std::make_shared<bt::MainlineDht>(
           _ctx.get_executor(), _metrics.mainline_dht(), _dns_resolver,
@@ -672,14 +691,9 @@ private:
     if (_config.ouisync_config().transport) {
       assert(_ouisync);
 
-      auto ouisync_sockets = _ouisync->open_network_sockets(yield);
+      auto ouisync_sockets = _ouisync->network_sockets(yield);
       if (ouisync_sockets) {
-        for (auto &ouisync_socket : *ouisync_sockets) {
-          asio_utp::udp_multiplexer socket(yield.get_executor());
-          socket.bind(std::make_unique<ouisync_service::OuisyncSocket>(
-              std::move(ouisync_socket)));
-          sockets.push_back(std::move(socket));
-        }
+        sockets = std::move(*ouisync_sockets);
       } else {
         LOG_ERROR(yield,
                   " Failed to open Ouisync sockets: ", ouisync_sockets.error());

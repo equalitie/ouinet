@@ -977,19 +977,14 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
     if (_config.ouisync_config().transport) {
       assert(_inner->_ouisync);
 
-      auto ouisync_sockets = _inner->_ouisync->open_network_sockets(yield);
+      auto ouisync_sockets = _inner->_ouisync->network_sockets(yield);
       if (!ouisync_sockets) {
         LOG_WARN(yield, " Failed to open Ouisync network sockets: ",
                  ouisync_sockets.error());
         return;
       }
 
-      for (auto &ouisync_socket : *ouisync_sockets) {
-        asio_utp::udp_multiplexer socket(_exec);
-        socket.bind(std::make_unique<ouisync_service::OuisyncSocket>(
-            std::move(ouisync_socket)));
-        tls_sockets.push_back(std::move(socket));
-      }
+      tls_sockets = std::move(*ouisync_sockets);
     } else {
       if (_config.utp_endpoint()) {
         udp::endpoint endpoint = *_config.utp_endpoint();
@@ -1049,6 +1044,23 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
     // Setup DHT
     if (mock_dht) {
       _dht = mock_dht;
+    } else if (_config.ouisync_config().transport) {
+      // With the Ouisync transport, the UDP sockets are owned by Ouisync,
+      // which also runs its own DHT on them. Use that DHT instead of running
+      // another one on the same sockets.
+      assert(_inner->_ouisync);
+
+      auto dht = _inner->_ouisync->make_dht(
+          bt::bootstrap::Config()
+              .with_default(!_config.bt_bootstrap_no_default())
+              .with_extras(_config.bt_bootstrap_extras()),
+          _config.bt_allow_martians(), yield);
+      if (!dht) {
+        LOG_ERROR(trace, " Failed to create Ouisync DHT: ", dht.error());
+        return;
+      }
+
+      _dht = std::move(*dht);
     } else {
       auto dht = std::make_shared<bt::MainlineDht>(
           _exec, metrics::Client::noop().mainline_dht(), _dns_resolver,
@@ -1066,31 +1078,34 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
       _dht = std::move(dht);
     }
 
-    for (auto &socket : plain_sockets) {
-      std::ignore = _dht->add_endpoint(std::move(socket));
-    }
-
-    for (auto &socket : tls_sockets) {
-      std::ignore = _dht->add_endpoint(std::move(socket));
-    }
-
-    // Fallback DHT endpoint
-    if (_dht->local_endpoints().empty()) {
-      sys::error_code ec;
-      asio_utp::udp_multiplexer socket(_exec);
-      socket.bind(_config.bittorrent_endpoint(), ec);
-
-      if (ec) {
-        LOG_WARN(trace, "Failed to bind UDP socket to address ",
-                 _config.bittorrent_endpoint(), ": ", ec.what());
-      } else {
+    // `OuisyncDht` uses its own sockets.
+    if (!_config.ouisync_config().transport || mock_dht) {
+      for (auto &socket : plain_sockets) {
         std::ignore = _dht->add_endpoint(std::move(socket));
       }
-    }
 
-    if (_dht->local_endpoints().empty()) {
-      LOG_ERROR(trace,
-                " Failed to bind the BitTorrent DHT to any local endpoint");
+      for (auto &socket : tls_sockets) {
+        std::ignore = _dht->add_endpoint(std::move(socket));
+      }
+
+      // Fallback DHT endpoint
+      if (_dht->local_endpoints().empty()) {
+        sys::error_code ec;
+        asio_utp::udp_multiplexer socket(_exec);
+        socket.bind(_config.bittorrent_endpoint(), ec);
+
+        if (ec) {
+          LOG_WARN(trace, "Failed to bind UDP socket to address ",
+                   _config.bittorrent_endpoint(), ": ", ec.what());
+        } else {
+          std::ignore = _dht->add_endpoint(std::move(socket));
+        }
+      }
+
+      if (_dht->local_endpoints().empty()) {
+        LOG_ERROR(trace,
+                  " Failed to bind the BitTorrent DHT to any local endpoint");
+      }
     }
 
     {

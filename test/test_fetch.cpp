@@ -103,6 +103,14 @@ void run(asio::io_context &ctx, F &&async_test) {
   }
 }
 
+// Number of nodes in the local BitTorrent DHT network used by the tests with
+// real DHT. With the Ouisync transport the client and injector use Ouisync's
+// DHT (btdht), which considers itself bootstrapped only once its routing table
+// has at least 10 good nodes (`GOOD_NODE_THRESHOLD` in btdht). Below that it
+// keeps rebootstrapping and Ouisync then waits up to 10 seconds for the
+// bootstrap before every lookup, making each lookup very slow.
+static const size_t dht_node_count = 16;
+
 std::string generate_random_body() {
   size_t min_size = 64;
   size_t max_size = 2 * 1024 * 1024;
@@ -431,7 +439,7 @@ BOOST_DATA_TEST_CASE(test_storing_into_and_fetching_from_the_cache,
 
   run(ctx, [&, server = std::move(server)](Async yield) {
     auto [dht_nodes, dht_endpoint, mock_dht_swarms] =
-        setup_dht(dht_impl, 8, yield);
+        setup_dht(dht_impl, dht_node_count, yield);
 
     const std::string injector_credentials = "username:password";
 
@@ -670,7 +678,7 @@ BOOST_DATA_TEST_CASE(test_fetching_private_route_many_times,
 
   run(ctx, [&, server = std::move(server)](Async yield) {
     auto [dht_nodes, dht_endpoint, mock_dht_swarms] =
-        setup_dht(dht_impl, 8, yield);
+        setup_dht(dht_impl, dht_node_count, yield);
 
     const std::string injector_credentials = "username:password";
 

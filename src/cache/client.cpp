@@ -473,13 +473,15 @@ struct Client::Impl {
 
     auto reader = request.cache_type().visit(overloaded{
         [&](CacheType::Bep5Http) -> VisitR {
-          auto peer_lookup_ = dht_peer_lookup(compute_swarm_name(group));
-
           auto local_peers = _local_peer_discovery
                                  ? _local_peer_discovery->found_peers()
                                  : std::set<udp::endpoint>{};
 
+          // Note: the DHT is enabled only after the cache has started (see
+          // `Client::State::setup_cache`), so a request may arrive before it.
           if (_dht) {
+            auto peer_lookup_ = dht_peer_lookup(compute_swarm_name(group));
+
             if (get_logger().get_threshold() <= DEBUG) {
               LOG_DEBUG(yield, " Peer lookup with DHT and local discovery:");
               LOG_DEBUG(yield, "    resource_id= ", resource_id);

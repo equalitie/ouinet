@@ -3,6 +3,9 @@
 #include <asio_utp/udp_socket.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <expected>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "util/async.h"
 #include "util/trace.h"
@@ -28,6 +31,11 @@ public:
   // version (udp::v4 or udp::v6)
   static std::expected<OuisyncSocket, boost::system::error_code>
   open(ouisync::Session &, boost::asio::ip::udp, Async);
+
+  // Opens one socket for each IP version for which the session has a QUIC
+  // listener bound. IP versions without a listener are skipped.
+  static std::expected<std::vector<OuisyncSocket>, boost::system::error_code>
+  open_all(ouisync::Session &, Async);
 
   const executor_type &get_executor() override;
 
@@ -69,5 +77,11 @@ private:
 
   OuisyncSocket(std::shared_ptr<State>, Trace);
 };
+
+// Parses an Ouisync peer address of the form "quic/IP:PORT" (the protocol is
+// case-insensitive). Returns `nullopt` if the address is malformed or the
+// protocol isn't QUIC.
+OUINET_OUISYNC_API std::optional<boost::asio::ip::udp::endpoint>
+parse_quic_endpoint(const std::string &);
 
 } // namespace ouinet::ouisync_service
