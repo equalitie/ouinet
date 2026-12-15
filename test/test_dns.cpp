@@ -4,8 +4,8 @@
 #include "cxx/dns.h"
 #include "task.h"
 #include "util/async.h"
-#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/spawn.hpp>
+#include <chrono>
 
 using namespace boost::asio;
 using namespace boost::system;
@@ -81,23 +81,54 @@ BOOST_AUTO_TEST_CASE(cancellation_per_object) {
 BOOST_AUTO_TEST_CASE(cancellation_per_operation) {
   io_context ctx;
 
-  auto cancellation_signal = asio::cancellation_signal();
+  using Clock = std::chrono::steady_clock;
+
+  Cancel cancel;
+  bool cancelled = false;
+  Clock::duration full_lookup;
+  Clock::duration cancelled_lookup;
 
   spawn(
       ctx,
       [&](yield_context yield) {
+        // Measure how long an uncancelled lookup takes, to check that the
+        // cancelled one below is actually interrupted (`Async::Cancelled`
+        // would be thrown after the lookup completes otherwise).
+        {
+          dns::Resolver resolver;
+          auto start = Clock::now();
+          auto result = resolver.resolve("example.com", Async(yield));
+          full_lookup = Clock::now() - start;
+          BOOST_REQUIRE(result);
+        }
+
         dns::Resolver resolver;
 
-        auto result = resolver.resolve("example.com", Async(yield));
-        BOOST_REQUIRE(!result);
-        BOOST_REQUIRE(result.error() == error::operation_aborted);
+        post(ctx, [&]() { cancel(); });
+
+        auto start = Clock::now();
+        try {
+          std::ignore = resolver.resolve("example.org", Async(yield, cancel));
+        } catch (const Async::Cancelled &) {
+          cancelled = true;
+        }
+        cancelled_lookup = Clock::now() - start;
       },
-      bind_cancellation_slot(cancellation_signal.slot(), [](auto e) {
+      [](auto e) {
         if (e)
           std::rethrow_exception(e);
-      }));
-
-  post(ctx, [&]() { cancellation_signal.emit(cancellation_type::all); });
+      });
 
   ctx.run();
+
+  using std::chrono::duration_cast;
+  using std::chrono::milliseconds;
+  BOOST_TEST_MESSAGE("full lookup: "
+                     << duration_cast<milliseconds>(full_lookup).count()
+                     << "ms, cancelled lookup: "
+                     << duration_cast<milliseconds>(cancelled_lookup).count()
+                     << "ms");
+
+  BOOST_REQUIRE(cancelled);
+  BOOST_REQUIRE(cancelled_lookup < full_lookup / 2);
 }

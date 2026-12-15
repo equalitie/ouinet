@@ -112,11 +112,8 @@ std::string Resolver::protos_to_str(rust::Vec<bridge::Protocol> protos) {
 
 std::expected<Resolver::Output, sys::error_code>
 Resolver::resolve(const std::string &name, Async yield) {
-  auto cancellation_slot = yield.asio_yield().get_cancellation_slot();
-
   return async_initiate<Async, void(error_code, Output)>(
-      [this, &name, cancellation_slot = std::move(cancellation_slot)](
-          auto completion_handler) mutable {
+      [this, &name](auto completion_handler) mutable {
         if (!_impl) {
           completion_handler(error::operation_aborted, {});
           return;
@@ -124,6 +121,10 @@ Resolver::resolve(const std::string &name, Async yield) {
 
         using CompletionHandler = decltype(completion_handler);
         using Completer = bridge::Completer<CompletionHandler>;
+
+        // Cancelled when `yield` gets cancelled.
+        auto cancellation_slot =
+            get_associated_cancellation_slot(completion_handler);
 
         (**_impl).resolve(
             name, std::make_unique<Completer>(std::move(cancellation_slot),
