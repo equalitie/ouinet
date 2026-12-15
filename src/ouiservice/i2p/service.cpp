@@ -416,8 +416,7 @@ struct I2pService::Inner {
         } else {
           ++consecutive_hc_fails;
           LOG_WARN(yield, " Health check failed (", consecutive_hc_fails, "/",
-                   config.hc_fails_before_i2pd_restart,
-                   " consecutive)");
+                   config.hc_fails_before_i2pd_restart, " consecutive)");
           // keep_performing_health_check only delays on success so we pause
           // in case the failure was immediate
           async_sleep(delay, yield);

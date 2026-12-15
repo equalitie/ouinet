@@ -11,10 +11,10 @@
 #include "util/debug.h"
 #include "util/overloaded.h"
 #include "util/str.h"
-#include <fstream>
 #include <boost/optional/optional_io.hpp>
 #include <boost/program_options.hpp>
 #include <boost/program_options/value_semantic.hpp>
+#include <fstream>
 #ifndef __WIN32
 #include "increase_open_file_limit.h"
 #endif
