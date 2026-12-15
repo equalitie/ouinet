@@ -22,7 +22,6 @@
 #include "../split_string.h"
 #include "../util.h"
 #include "../util/bytes.h"
-#include "../util/compat.h"
 #include "../util/hash.h"
 #include "../util/quantized_buffer.h"
 #include "../util/variant.h"
@@ -421,8 +420,7 @@ struct SigningReader::Impl {
   bool _do_inject = false;
   http::response_header<> _outh;
 
-  optional_part process_part(http_response::Head inh, Cancel,
-                             asio::yield_context) {
+  optional_part process_part(http_response::Head inh) {
     auto inh_orig = inh;
     sys::error_code ec_;
     inh = util::to_cache_response(std::move(inh), ec_);
@@ -442,8 +440,7 @@ struct SigningReader::Impl {
     return http_response::Part(std::move(inh));
   }
 
-  optional_part process_part(http_response::ChunkHdr, Cancel,
-                             asio::yield_context) {
+  optional_part process_part(http_response::ChunkHdr) {
     // Origin chunk size is ignored
     // since we use our own block size.
     // Origin chunk extensions are ignored and dropped
@@ -462,8 +459,7 @@ struct SigningReader::Impl {
 
   // If a whole data block has been processed,
   // return a chunk header and keep block as chunk body.
-  optional_part process_part(std::vector<uint8_t> inbuf, Cancel,
-                             asio::yield_context) {
+  optional_part process_part(std::vector<uint8_t> inbuf) {
     // Just count transferred data and feed the hash.
     _body_length += inbuf.size();
     if (_do_inject)
@@ -499,8 +495,7 @@ struct SigningReader::Impl {
 
   http::fields _trailer_in;
 
-  optional_part process_part(http_response::Trailer intr, Cancel,
-                             asio::yield_context) {
+  optional_part process_part(http_response::Trailer intr) {
     _trailer_in =
         _do_inject ? util::to_cache_trailer(std::move(intr)) : std::move(intr);
     return std::nullopt;
@@ -508,14 +503,11 @@ struct SigningReader::Impl {
 
   bool _is_done = false;
 
-  optional_part process_end(Cancel cancel, asio::yield_context yield) {
+  optional_part process_end() {
     if (_is_done)
       return std::nullopt; // avoid adding a last chunk indefinitely
 
-    sys::error_code ec;
-    auto last_block_ch =
-        process_part(std::vector<uint8_t>(), cancel, yield[ec]);
-    return_or_throw_on_error(yield, cancel, ec, std::nullopt);
+    auto last_block_ch = process_part(std::vector<uint8_t>());
     if (last_block_ch)
       return last_block_ch;
 
@@ -570,26 +562,13 @@ SigningReader::async_read_part(Async yield) {
     assert(!_impl->_is_done || (_impl->_is_done && !part));
 
     if (!part) { // no more input, but stuff may still need to be sent
-      auto result1 = compat([&](Cancel cancel, asio::yield_context yield) {
-        return _impl->process_end(cancel, yield);
-      })(yield);
-      if (!result1) {
-        return std::unexpected(result1.error());
-      }
-      part = std::move(*result1);
-
+      part = _impl->process_end();
       break;
     }
 
-    auto result2 = util::apply(std::move(*part), [&](auto &&part) {
-      return compat([&](Cancel cancel, asio::yield_context yield) {
-        return _impl->process_part(std::move(part), cancel, yield);
-      })(yield);
+    part = util::apply(std::move(*part), [&](auto &&part) {
+      return _impl->process_part(std::move(part));
     });
-    if (!result2) {
-      return std::unexpected(result2.error());
-    }
-    part = std::move(*result2);
   };
 
   return part;
@@ -751,8 +730,8 @@ struct VerifyingReader::Impl {
     return orig_status;
   }
 
-  optional_part process_part(http_response::Head inh, Cancel,
-                             asio::yield_context y) {
+  std::expected<optional_part, sys::error_code>
+  process_part(http_response::Head inh) {
     // Restore original status if necessary.
     auto resp_status = inh.result();
     auto orig_status_o = get_original_status(inh);
@@ -778,8 +757,7 @@ struct VerifyingReader::Impl {
 
     if (!head_o) {
       LOG_WARN("Failed to verify HTTP head signatures");
-      return or_throw(y, sys::errc::make_error_code(sys::errc::no_message),
-                      std::nullopt);
+      return std::unexpected(sys::errc::make_error_code(sys::errc::no_message));
     }
 
     _head = std::move(*head_o);
@@ -789,23 +767,22 @@ struct VerifyingReader::Impl {
       LOG_WARN(
           "Verification of non-chunked HTTP responses is not supported; uri=",
           _head.uri());
-      return or_throw(y, sys::errc::make_error_code(sys::errc::no_message),
-                      std::nullopt);
+      return std::unexpected(sys::errc::make_error_code(sys::errc::no_message));
     }
     // Parse range in partial responses (since it may not be signed).
     if (!resp_range.empty()) {
       auto br = util::HttpResponseByteRange::parse(resp_range);
       if (!br) {
         LOG_WARN("Malformed byte range in HTTP head; uri=", _head.uri());
-        return or_throw(y, sys::errc::make_error_code(sys::errc::no_message),
-                        std::nullopt);
+        return std::unexpected(
+            sys::errc::make_error_code(sys::errc::no_message));
       }
       auto dszh = _head[http_::response_data_size_hdr];
       if (!br->matches_length(dszh)) {
         LOG_WARN("Invalid byte range in HTTP head: ", *br, " (/", dszh,
                  "); uri=", _head.uri());
-        return or_throw(y, sys::errc::make_error_code(sys::errc::no_message),
-                        std::nullopt);
+        return std::unexpected(
+            sys::errc::make_error_code(sys::errc::no_message));
       }
       _range_begin = _block_offset = br->first;
       _range_end = br->last + 1;
@@ -827,13 +804,13 @@ struct VerifyingReader::Impl {
     return http_response::Part(std::move(out_head));
   }
 
-  optional_part process_part(http_response::ChunkHdr inch, Cancel cancel,
-                             asio::yield_context y) {
+  std::expected<optional_part, sys::error_code>
+  process_part(http_response::ChunkHdr inch) {
     if (inch.size > _head.block_size()) {
       LOG_WARN("Chunk size exceeds expected data block size: ", inch.size,
                " > ", _head.block_size(), "; uri=", _head.uri());
-      return or_throw(y, sys::errc::make_error_code(sys::errc::bad_message),
-                      std::nullopt);
+      return std::unexpected(
+          sys::errc::make_error_code(sys::errc::bad_message));
     }
 
     // Have we buffered a whole data block?
@@ -850,8 +827,8 @@ struct VerifyingReader::Impl {
     if (!block_sig) {
       LOG_WARN("Missing signature for data block with offset ", _block_offset,
                "; uri=", _head.uri());
-      return or_throw(y, sys::errc::make_error_code(sys::errc::bad_message),
-                      std::nullopt);
+      return std::unexpected(
+          sys::errc::make_error_code(sys::errc::bad_message));
     }
 
     // TODO: implement `ouipsig`
@@ -863,8 +840,8 @@ struct VerifyingReader::Impl {
       if (!_prev_block_dig) {
         LOG_WARN("Missing chain hash for data block with offset ",
                  _block_offset - _head.block_size(), "; uri=", _head.uri());
-        return or_throw(y, sys::errc::make_error_code(sys::errc::bad_message),
-                        std::nullopt);
+        return std::unexpected(
+            sys::errc::make_error_code(sys::errc::bad_message));
       }
       _chain_hasher.set_prev_chained_digest(*_prev_block_dig);
       _chain_hasher.set_offset(_block_offset);
@@ -877,8 +854,8 @@ struct VerifyingReader::Impl {
     if (!chain_hash.verify(_head.public_key(), _head.injection_id())) {
       LOG_WARN("Failed to verify data block with offset ", _block_offset,
                "; uri=", _head.uri());
-      return or_throw(y, sys::errc::make_error_code(sys::errc::bad_message),
-                      std::nullopt);
+      return std::unexpected(
+          sys::errc::make_error_code(sys::errc::bad_message));
     }
 
     // Prepare hash for next data block: CHASH[i]=SHA2-512(CHASH[i-1] DHASH[i])
@@ -897,15 +874,15 @@ struct VerifyingReader::Impl {
     return http_response::Part(std::move(cb));
   }
 
-  optional_part process_part(std::vector<uint8_t> ind, Cancel,
-                             asio::yield_context y) {
+  std::expected<optional_part, sys::error_code>
+  process_part(std::vector<uint8_t> ind) {
     _body_length += ind.size();
     _body_hash.update(ind);
 
     if (_block_data.size() + ind.size() > _head.block_size()) {
       LOG_ERROR("Chunk data overflows data block boundary; uri=", _head.uri());
-      return or_throw(y, sys::errc::make_error_code(sys::errc::bad_message),
-                      std::nullopt);
+      return std::unexpected(
+          sys::errc::make_error_code(sys::errc::bad_message));
     }
 
     _block_data.insert(_block_data.end(), ind.begin(), ind.end());
@@ -918,8 +895,8 @@ struct VerifyingReader::Impl {
   // detect and signal a body not matching its signed length or digest
   // before completing its transfer,
   // so that the receiving end can see that something bad is going on.
-  optional_part process_part(http_response::Trailer intr, Cancel,
-                             asio::yield_context y) {
+  std::expected<optional_part, sys::error_code>
+  process_part(http_response::Trailer intr) {
     // Only expected trailer headers are received here, just extend initial
     // head.
     bool sigs_in_trailer = false;
@@ -932,8 +909,8 @@ struct VerifyingReader::Impl {
     if (sigs_in_trailer) {
       auto head_o = cache::SignedHead::verify_and_create(std::move(_head), _pk);
       if (!head_o) // bad signature in trailer
-        return or_throw(y, sys::errc::make_error_code(sys::errc::bad_message),
-                        std::nullopt);
+        return std::unexpected(
+            sys::errc::make_error_code(sys::errc::bad_message));
       _head = std::move(*head_o);
     }
 
@@ -1002,37 +979,41 @@ VerifyingReader::~VerifyingReader() {}
 
 std::expected<optional_part, sys::error_code>
 VerifyingReader::async_read_part(Async yield) {
-  return compat([&](Cancel cancel, asio::yield_context yield) -> optional_part {
+  optional_part part;
+
+  if (!_impl->_pending_parts.empty()) {
+    part = std::move(_impl->_pending_parts.front());
+    _impl->_pending_parts.pop();
+  }
+
+  while (!part) {
+    auto read = _reader->async_read_part(yield);
+    if (!read) {
+      return std::unexpected(read.error());
+    }
+    part = std::move(*read);
+    if (!part)
+      break;
+
+    auto processed = util::apply(std::move(*part), [&](auto &&p) {
+      return _impl->process_part(std::move(p));
+    });
+    if (!processed) {
+      return std::unexpected(processed.error());
+    }
+    part = std::move(*processed);
+  }
+
+  if (_reader->is_done()) {
+    // Check full body hash and length.
     sys::error_code ec;
-    optional_part part;
-
-    if (!_impl->_pending_parts.empty()) {
-      part = std::move(_impl->_pending_parts.front());
-      _impl->_pending_parts.pop();
+    _impl->check_body(ec);
+    if (ec) {
+      return std::unexpected(ec);
     }
+  }
 
-    while (!part) {
-      part = compat([&](Async yield) {
-        return _reader->async_read_part(yield);
-      })(cancel, yield[ec]);
-      return_or_throw_on_error(yield, cancel, ec, std::nullopt);
-      if (!part)
-        break;
-
-      part = util::apply(std::move(*part), [&](auto &&p) {
-        return _impl->process_part(std::move(p), cancel, yield[ec]);
-      });
-      return_or_throw_on_error(yield, cancel, ec, std::nullopt);
-    }
-
-    if (_reader->is_done()) {
-      // Check full body hash and length.
-      _impl->check_body(ec);
-      return_or_throw_on_error(yield, cancel, ec, std::nullopt);
-    }
-
-    return part;
-  })(yield);
+  return part;
 }
 
 // end VerifyingReader
@@ -1041,48 +1022,44 @@ VerifyingReader::async_read_part(Async yield) {
 
 std::expected<std::optional<http_response::Part>, sys::error_code>
 KeepSignedReader::async_read_part(Async yield) {
-  return compat(
-      [&](Cancel cancel,
-          asio::yield_context yield) -> std::optional<http_response::Part> {
-        sys::error_code ec;
-        auto part = compat([&](Async yield) {
-          return _reader.async_read_part(yield);
-        })(cancel, yield[ec]);
-        return_or_throw_on_error(yield, cancel, ec, std::nullopt);
-        if (!part)
-          return std::nullopt; // no part
-        auto headp = part->as_head();
-        if (!headp)
-          return part; // not a head, use as is
+  auto read = _reader.async_read_part(yield);
+  if (!read) {
+    return std::unexpected(read.error());
+  }
+  auto &part = *read;
+  if (!part)
+    return std::nullopt; // no part
+  auto headp = part->as_head();
+  if (!headp)
+    return part; // not a head, use as is
 
-        // Process head, remove unsigned headers.
-        std::set<boost::string_view> keep_headers;
-        for (const auto &hn : _extra_headers) { // keep explicit extras
-          keep_headers.emplace(hn);
-        }
-        for (const auto &h : *headp) { // get set of signed headers
-          auto hn = h.name_string();
-          if (!http_::is_signature_header(hn))
-            continue; // not a signature header
-          auto hsig = HttpSignature::parse(h.value());
-          assert(hsig); // no invalid signatures should have been passed
-          for (const auto &sh : SplitString(hsig->headers, ' '))
-            keep_headers.emplace(sh);
-        }
-        for (auto hit = headp->begin();
-             hit != headp->end();) { // remove unsigned (except sigs)
-          auto hn = std::string(hit->name_string());
-          boost::algorithm::to_lower(hn); // signed headers are lower-case
-          if (!http_::is_signature_header(hn) &&
-              keep_headers.find(hn) == keep_headers.end()) {
-            LOG_DEBUG("Filtering out unsigned header: ", hn);
-            hit = headp->erase(hit);
-          } else
-            ++hit;
-        }
+  // Process head, remove unsigned headers.
+  std::set<boost::string_view> keep_headers;
+  for (const auto &hn : _extra_headers) { // keep explicit extras
+    keep_headers.emplace(hn);
+  }
+  for (const auto &h : *headp) { // get set of signed headers
+    auto hn = h.name_string();
+    if (!http_::is_signature_header(hn))
+      continue; // not a signature header
+    auto hsig = HttpSignature::parse(h.value());
+    assert(hsig); // no invalid signatures should have been passed
+    for (const auto &sh : SplitString(hsig->headers, ' '))
+      keep_headers.emplace(sh);
+  }
+  for (auto hit = headp->begin();
+       hit != headp->end();) { // remove unsigned (except sigs)
+    auto hn = std::string(hit->name_string());
+    boost::algorithm::to_lower(hn); // signed headers are lower-case
+    if (!http_::is_signature_header(hn) &&
+        keep_headers.find(hn) == keep_headers.end()) {
+      LOG_DEBUG("Filtering out unsigned header: ", hn);
+      hit = headp->erase(hit);
+    } else
+      ++hit;
+  }
 
-        return http_response::Part{*headp};
-      })(yield);
+  return http_response::Part{*headp};
 }
 
 // end KeepSignedReader
