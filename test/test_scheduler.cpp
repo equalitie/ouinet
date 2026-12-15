@@ -38,9 +38,8 @@ BOOST_AUTO_TEST_CASE(test_scheduler) {
     task::spawn_detached(exec, [&exec, &scheduler, &run_count](auto yield) {
       asio::post(exec, yield);
 
-      sys::error_code ec;
-      auto slot = scheduler.wait_for_slot(yield[ec]);
-      BOOST_REQUIRE(!ec);
+      auto slot = scheduler.wait_for_slot(Async(yield));
+      BOOST_REQUIRE(slot);
 
       ++run_count;
       auto on_exit = defer([&] { --run_count; });
@@ -49,6 +48,7 @@ BOOST_AUTO_TEST_CASE(test_scheduler) {
 
       Timer timer(exec);
       timer.expires_after(chrono::milliseconds(std::rand() % 500));
+      sys::error_code ec;
       timer.async_wait(yield[ec]);
 
       BOOST_REQUIRE(!ec);
@@ -63,19 +63,23 @@ BOOST_AUTO_TEST_CASE(test_scheduler_cancel) {
   auto exec = ctx.get_executor();
 
   Scheduler scheduler(exec, 0);
+  bool done = false;
 
-  task::spawn_detached(exec, [&exec, &scheduler](auto yield) {
+  task::spawn_detached(exec, [&exec, &scheduler, &done](auto yield) {
     Cancel cancel;
     task::spawn_detached(exec, [&exec, &cancel](auto yield) {
       asio::post(exec, yield);
       cancel();
     });
-    sys::error_code ec;
-    auto slot = scheduler.wait_for_slot(cancel, yield[ec]);
-    BOOST_REQUIRE_EQUAL(ec, asio::error::operation_aborted);
+    BOOST_REQUIRE_THROW(std::ignore =
+                            scheduler.wait_for_slot(Async(yield, cancel)),
+                        Async::Cancelled);
+    BOOST_REQUIRE_EQUAL(scheduler.waiter_count(), 0);
+    done = true;
   });
 
   ctx.run();
+  BOOST_REQUIRE(done);
 }
 
 BOOST_AUTO_TEST_CASE(test_scheduler_destroy_mid_run) {
@@ -90,9 +94,9 @@ BOOST_AUTO_TEST_CASE(test_scheduler_destroy_mid_run) {
       scheduler.reset();
     });
 
-    sys::error_code ec;
-    auto slot = scheduler->wait_for_slot(yield[ec]);
-    BOOST_REQUIRE_EQUAL(ec, asio::error::operation_aborted);
+    auto slot = scheduler->wait_for_slot(Async(yield));
+    BOOST_REQUIRE(!slot);
+    BOOST_REQUIRE_EQUAL(slot.error(), asio::error::operation_aborted);
   });
 
   ctx.run();
