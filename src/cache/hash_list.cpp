@@ -3,7 +3,6 @@
 #include "http_sign.h"
 #include "logger.h"
 #include "parse/number.h"
-#include "util/compat.h"
 #include <expected>
 
 using namespace std;

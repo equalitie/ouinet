@@ -1,5 +1,4 @@
 #include "announcer.h"
-#include "../util/compat.h"
 #include "../util/debug.h"
 #include "../util/wait_condition.h"
 #include "async_sleep.h"
