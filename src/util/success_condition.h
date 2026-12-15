@@ -71,7 +71,8 @@ public:
   SuccessCondition(const SuccessCondition &) = delete;
   SuccessCondition &operator=(const SuccessCondition &) = delete;
 
-  bool wait_for_success(boost::asio::yield_context yield);
+  // Not interrupted when `yield` is cancelled: callers wait here for their
+  // own coroutines to finish, and stop them through `cancel()` if needed.
   bool wait_for_success(Async yield);
 
   Lock lock();
@@ -127,8 +128,7 @@ inline void SuccessCondition::Lock::release(bool success) const {
 inline SuccessCondition::SuccessCondition(const AsioExecutor &exec)
     : _exec(exec), _cancelled(false) {}
 
-inline bool
-SuccessCondition::wait_for_success(boost::asio::yield_context yield) {
+inline bool SuccessCondition::wait_for_success(Async yield) {
   if (!_wait_state) {
     _wait_state = std::make_shared<WaitState>(_exec);
   }
@@ -137,13 +137,9 @@ SuccessCondition::wait_for_success(boost::asio::yield_context yield) {
   if (wait_state->blocked()) {
     auto cancel_slot = _cancel_signal.connect(
         [&wait_state] { wait_state->condition.notify(); });
-    wait_state->condition.wait(yield);
+    std::ignore = wait_state->condition.wait(yield.suppress_cancel());
   }
   return wait_state->success;
-}
-
-inline bool SuccessCondition::wait_for_success(Async yield) {
-  return wait_for_success(yield.asio_yield());
 }
 
 inline SuccessCondition::Lock SuccessCondition::lock() {
