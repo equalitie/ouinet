@@ -22,7 +22,6 @@
 #include "constants.h"
 #include "defer.h"
 #include "ouiservice/ouisync/socket.h"
-#include "util/compat.h"
 #include "util/debug.h"
 #include "util/hash.h"
 
@@ -82,9 +81,10 @@ void do_bootstrap(asio::any_io_executor exec, DhtNode &dht_node) {
       Clock::time_point now;
 
       start = Clock::now();
-      auto r = compat([&](Async yield) {
-        return dht_node.bootstrap_single(bs, yield);
-      })(dht_node._cancel, yield[ec]);
+      auto result =
+          dht_node.bootstrap_single(bs, Async(yield, dht_node._cancel));
+      ec = result ? sys::error_code() : result.error();
+      auto r = std::move(result).value_or(decltype(result)::value_type{});
       now = Clock::now();
       auto elapsed = duration_cast<seconds>(now - start).count();
 

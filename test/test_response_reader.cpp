@@ -4,13 +4,14 @@
 #include "../src/or_throw.h"
 #include "../src/response_reader.h"
 #include "../src/task.h"
-#include "../src/util/compat.h"
 #include "../src/util/wait_condition.h"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/spawn.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/optional/optional_io.hpp>
+
+#include "util/unwrap.h"
 
 using namespace std;
 using namespace ouinet;
@@ -81,16 +82,18 @@ HR::Part trailer(map<string, string> trailer) {
   return HR::Trailer{std::move(fields)};
 }
 
+// Reads the next part, failing the test on error.
+std::optional<HR::Part> read_part(RR &rr, Async yield) {
+  return unwrap(rr.async_read_part(yield));
+}
+
 HR::Part read_full_body(RR &rr, Cancel &c, asio::yield_context y) {
   HR::Body body({});
 
   while (true) {
-    sys::error_code ec;
-    auto opt_part = compat(
-        [&](Async yield) { return rr.async_read_part(yield); })(c, y[ec]);
+    auto opt_part = read_part(rr, Async(y, c));
     if (!opt_part)
       break;
-    BOOST_REQUIRE(!ec);
     auto body_p = opt_part->as_body();
     BOOST_REQUIRE(body_p);
     body.insert(body.end(), body_p->begin(), body_p->end());
@@ -114,12 +117,12 @@ BOOST_AUTO_TEST_CASE(test_http10_no_body) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -141,18 +144,18 @@ BOOST_AUTO_TEST_CASE(test_http10_body_no_length) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, body("abcdef"));
     // No way to know when done until hitting EOT.
     // BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -176,12 +179,12 @@ BOOST_AUTO_TEST_CASE(test_http11_no_body) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -208,12 +211,12 @@ BOOST_AUTO_TEST_CASE(test_http11_no_body_big_header) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -238,7 +241,7 @@ BOOST_AUTO_TEST_CASE(test_http11_body) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
@@ -248,7 +251,7 @@ BOOST_AUTO_TEST_CASE(test_http11_body) {
     BOOST_REQUIRE_EQUAL(*part, body("0123456789"));
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -276,32 +279,32 @@ BOOST_AUTO_TEST_CASE(test_http11_chunk) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(4, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_body("1234"));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(0, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, trailer({}));
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -331,32 +334,32 @@ BOOST_AUTO_TEST_CASE(test_http11_trailer) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(4, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_body("1234"));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(0, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, trailer({{"Hash", "hash_of_1234"}}));
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -388,7 +391,7 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_body_body) {
     Cancel c;
     std::optional<HR::Part> part;
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
@@ -398,13 +401,13 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_body_body) {
     BOOST_REQUIRE_EQUAL(*part, body("0123456789"));
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
 
     rr.restart();
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
@@ -414,7 +417,7 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_body_body) {
     BOOST_REQUIRE_EQUAL(*part, body("abcde"));
     BOOST_REQUIRE(rr.is_done());
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -450,46 +453,40 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_chunks_body) {
     std::optional<HR::Part> part;
 
     {
-      part =
-          compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+      part = read_part(rr, Async(y, c));
       BOOST_REQUIRE(part);
       BOOST_REQUIRE(part->is_head());
       BOOST_REQUIRE(!rr.is_done());
 
-      part =
-          compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+      part = read_part(rr, Async(y, c));
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, chunk_hdr(4, ""));
       BOOST_REQUIRE(!rr.is_done());
 
-      part =
-          compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+      part = read_part(rr, Async(y, c));
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, chunk_body("1234"));
       BOOST_REQUIRE(!rr.is_done());
 
-      part =
-          compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+      part = read_part(rr, Async(y, c));
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, chunk_hdr(0, ""));
       BOOST_REQUIRE(!rr.is_done());
 
-      part =
-          compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+      part = read_part(rr, Async(y, c));
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, trailer({}));
       BOOST_REQUIRE(rr.is_done());
     }
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
 
     rr.restart();
 
     {
-      part =
-          compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+      part = read_part(rr, Async(y, c));
       BOOST_REQUIRE(part);
       BOOST_REQUIRE(part->is_head());
       BOOST_REQUIRE(!rr.is_done());
@@ -500,7 +497,7 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_chunks_body) {
       BOOST_REQUIRE(rr.is_done());
     }
 
-    part = compat([&](Async yield) { return rr.async_read_part(yield); })(c, y);
+    part = read_part(rr, Async(y, c));
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
