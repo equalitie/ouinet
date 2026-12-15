@@ -847,9 +847,7 @@ void DhtNode::receive_loop(Async yield) {
      */
     udp::endpoint sender;
 
-    auto packet = compat([&](Cancel cancel, asio::yield_context yield) {
-      return _multiplexer->receive(sender, cancel, yield);
-    })(yield);
+    auto packet = _multiplexer->receive(sender, yield);
     if (!packet) {
       break;
     }
@@ -964,9 +962,7 @@ DhtNode::send_datagram(udp::endpoint destination, const BencodedMap &message,
 #if DEBUG_SHOW_MESSAGES
   LOG_DEBUG(yield, " send: ", destination, " ", message, " :: ", i->second);
 #endif
-  return compat([&](Cancel cancel, asio::yield_context yield) {
-    _multiplexer->send(bencoding_encode(message), destination, cancel, yield);
-  })(yield);
+  return _multiplexer->send(bencoding_encode(message), destination, yield);
 }
 
 std::expected<void, sys::error_code>
