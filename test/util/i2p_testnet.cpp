@@ -6,6 +6,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 #include <optional>
+#include <set>
 #include <sstream>
 
 namespace ouinet {
@@ -29,9 +30,14 @@ struct Router {
   fs::path router_info_path() const { return datadir() / "router.info"; }
 };
 
-// Finds a port which is currently free for both TCP and UDP on localhost.
+// Finds a port which is currently free for both TCP and UDP on localhost and
+// is not in `used_ports`, then adds it to `used_ports`.
+//
+// The port is not held open, so it is only known to be free at the time of the
+// call. `used_ports` ensures that ports picked for the testnet's routers (which
+// only bind them later) are distinct from each other.
 std::expected<uint16_t, sys::error_code>
-find_free_port(asio::any_io_executor exec) {
+find_free_port(asio::any_io_executor exec, std::set<uint16_t> &used_ports) {
   sys::error_code ec;
 
   for (int attempt = 0; attempt < 100; ++attempt) {
@@ -44,12 +50,17 @@ find_free_port(asio::any_io_executor exec) {
 
     auto port = acceptor.local_endpoint().port();
 
+    if (used_ports.contains(port))
+      continue;
+
     udp::socket socket(exec);
     socket.open(udp::v4(), ec);
     if (!ec)
       socket.bind({localhost, port}, ec);
-    if (!ec)
+    if (!ec) {
+      used_ports.insert(port);
       return port;
+    }
   }
 
   return std::unexpected(asio::error::address_in_use);
@@ -173,10 +184,44 @@ make_zip(const std::vector<std::pair<std::string, std::string>> &entries) {
   return out;
 }
 
+std::expected<void, sys::error_code>
+write_config(const Router &router, int net_id, const fs::path &reseed_zip) {
+  return write_file(router.datadir() / "i2pd.conf",
+                    i2pd_conf(router, net_id, reseed_zip));
+}
+
+// Starts the router's i2pd process.
+//
+// The SAM UDP port was only known to be free when it was picked, so something
+// else may have bound it since. i2pd then fails to start its SAM bridge, which
+// `I2pd::start_exe` reports as `asio::error::fault`. In that case the router is
+// restarted with a newly picked SAM UDP port. The transport port is never
+// changed, as other routers learn it from the reseed file.
 std::expected<I2pd, sys::error_code>
-start_router(const fs::path &i2pd_exe, const Router &router, Async yield) {
-  // SAM TCP port 0 lets the OS pick, `I2pd` learns the port from i2pd's log.
-  return I2pd::start_exe(i2pd_exe, I2pd::Config(router.root, 0), yield);
+start_router(const fs::path &i2pd_exe, Router &router, int net_id,
+             const fs::path &reseed_zip, std::set<uint16_t> &used_ports,
+             Async yield) {
+  static constexpr int max_attempts = 5;
+
+  for (int attempt = 1;; ++attempt) {
+    // SAM TCP port 0 lets the OS pick, `I2pd` learns the port from i2pd's log.
+    auto i2pd = I2pd::start_exe(i2pd_exe, I2pd::Config(router.root, 0), yield);
+
+    if (i2pd || i2pd.error() != asio::error::fault || attempt >= max_attempts)
+      return i2pd;
+
+    auto sam_udp_port = find_free_port(yield.get_executor(), used_ports);
+    if (!sam_udp_port)
+      return std::unexpected(sam_udp_port.error());
+
+    LOG_DEBUG(yield.trace(), " Restarting i2pd with new SAM UDP port ",
+              *sam_udp_port, " (was ", router.sam_udp_port, ")");
+
+    router.sam_udp_port = *sam_udp_port;
+
+    if (auto r = write_config(router, net_id, reseed_zip); !r)
+      return std::unexpected(r.error());
+  }
 }
 
 } // namespace
@@ -208,13 +253,14 @@ std::expected<I2pTestnet, sys::error_code> I2pTestnet::start(Config config,
   fs::remove(reseed_zip, ec);
 
   std::vector<Router> routers;
+  std::set<uint16_t> used_ports;
 
   for (size_t i = 0; i < config.router_count; ++i) {
-    auto transport_port = find_free_port(exec);
+    auto transport_port = find_free_port(exec, used_ports);
     if (!transport_port)
       return std::unexpected(transport_port.error());
 
-    auto sam_udp_port = find_free_port(exec);
+    auto sam_udp_port = find_free_port(exec, used_ports);
     if (!sam_udp_port)
       return std::unexpected(sam_udp_port.error());
 
@@ -225,9 +271,7 @@ std::expected<I2pTestnet, sys::error_code> I2pTestnet::start(Config config,
     if (ec)
       return std::unexpected(ec);
 
-    if (auto r = write_file(router.datadir() / "i2pd.conf",
-                            i2pd_conf(router, config.net_id, reseed_zip));
-        !r)
+    if (auto r = write_config(router, config.net_id, reseed_zip); !r)
       return std::unexpected(r.error());
 
     routers.push_back(std::move(router));
@@ -241,7 +285,8 @@ std::expected<I2pTestnet, sys::error_code> I2pTestnet::start(Config config,
 
     LOG_DEBUG(trace, " Generating identity of I2P testnet router ", i);
 
-    auto i2pd = start_router(config.i2pd_exe_path, routers[i],
+    auto i2pd = start_router(config.i2pd_exe_path, routers[i], config.net_id,
+                             reseed_zip, used_ports,
                              yield.tag("router-" + std::to_string(i)));
     if (!i2pd)
       return std::unexpected(i2pd.error());
@@ -266,7 +311,8 @@ std::expected<I2pTestnet, sys::error_code> I2pTestnet::start(Config config,
   std::vector<I2pd> i2pds;
 
   for (size_t i = 0; i < routers.size(); ++i) {
-    auto i2pd = start_router(config.i2pd_exe_path, routers[i],
+    auto i2pd = start_router(config.i2pd_exe_path, routers[i], config.net_id,
+                             reseed_zip, used_ports,
                              yield.tag("router-" + std::to_string(i)));
     if (!i2pd)
       return std::unexpected(i2pd.error());
