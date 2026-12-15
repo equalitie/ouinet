@@ -19,6 +19,7 @@ windows / build:
     paths:
       - $BUILD_PATH/$TARGET_OS/client.exe
       - $BUILD_PATH/$TARGET_OS/injector.exe
+      - $BUILD_PATH/$TARGET_OS/i2pd.exe
       - $BUILD_PATH/$TARGET_OS/lib*.dll*
     expire_in: 6h
   rules:
