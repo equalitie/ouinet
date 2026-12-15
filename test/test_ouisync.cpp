@@ -221,11 +221,11 @@ BOOST_AUTO_TEST_CASE(test_fetching_from_ouisync) {
 
         auto ouisync_service_dir = root.make_subdir("ouisync");
         ouisync::Service service(yield.get_executor());
-        service.start(ouisync_service_dir.string().c_str(), "ouisync-service",
-                      yield.asio_yield());
+        unwrap(service.start(ouisync_service_dir.string().c_str(),
+                             "ouisync-service", yield));
 
-        auto session = ouisync::Session::connect(ouisync_service_dir.path(),
-                                                 yield.asio_yield());
+        auto session = unwrap(
+            ouisync::Session::connect(ouisync_service_dir.path(), yield));
 
         session.bind_network({"quic/0.0.0.0:0"}, yield);
         unwrap(session.set_store_dirs(
