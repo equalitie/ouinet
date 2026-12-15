@@ -36,13 +36,11 @@
 #include "../async_sleep.h"
 #include "../defer.h"
 #include "../logger.h"
-#include "../or_throw.h"
 #include "../parse/endpoint.h"
 #include "../util.h"
 #include "../util/address.h"
 #include "../util/atomic_file.h"
 #include "../util/bytes.h"
-#include "../util/compat.h"
 #include "../util/condition_variable.h"
 #include "../util/debug.h"
 #include "../util/file_io.h"
@@ -337,11 +335,11 @@ write_stored_contacts(std::set<NodeContact> contacts, const fs::path &path,
     return std::unexpected(result1.error());
   }
 
-  auto result2 =
-      compat([&](sys::error_code &ec) { atomic_file->commit(ec); })();
-  if (!result2) {
-    LOG_ERROR(yield, " Failed to store contacts: ", result2.error());
-    return std::unexpected(result2.error());
+  sys::error_code commit_ec;
+  atomic_file->commit(commit_ec);
+  if (commit_ec) {
+    LOG_ERROR(yield, " Failed to store contacts: ", commit_ec);
+    return std::unexpected(commit_ec);
   }
 
   LOG_DEBUG(yield, " Successfully stored contacts");
@@ -467,16 +465,12 @@ std::optional<BencodedValue> DhtNode::data_get_immutable(const NodeID &key,
           return;
         }
 
-        auto response_ = compat([&](Cancel cancel, asio::yield_context yield) {
-          return query_get_data(key, candidate, closer_nodes, wd, &dbg, cancel,
-                                yield);
-        })(yield);
+        auto response_ =
+            query_get_data(key, candidate, closer_nodes, wd, &dbg, yield);
         if (!response_)
           return;
-        if (!*response_)
-          return;
 
-        BencodedMap &response = **response_;
+        BencodedMap &response = *response_;
 
         if (candidate.id) {
           responsible_nodes.insert({*candidate.id, boost::none});
@@ -499,11 +493,10 @@ std::optional<BencodedValue> DhtNode::data_get_immutable(const NodeID &key,
   return data;
 }
 
-NodeID DhtNode::data_put_immutable(const BencodedValue &data, Cancel &cancel,
-                                   asio::yield_context yield) {
+std::expected<NodeID, sys::error_code>
+DhtNode::data_put_immutable(const BencodedValue &data, Async yield) {
   NodeID key = DataStore::immutable_get_id(data);
 
-  sys::error_code ec;
   struct ResponsibleNode {
     asio::ip::udp::endpoint node_endpoint;
     std::string put_token;
@@ -514,86 +507,75 @@ NodeID DhtNode::data_put_immutable(const BencodedValue &data, Cancel &cancel,
   DebugCtx dbg;
   dbg.enable_log = SPEED_DEBUG;
 
-  compat([&](Async yield) {
-    return collect(
-        dbg, key,
-        [&](const Contact &candidate, WatchDog &wd,
-            util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
-          if (!candidate.id && responsible_nodes.full()) {
-            return;
-          }
+  auto result = collect(
+      dbg, key,
+      [&](const Contact &candidate, WatchDog &wd,
+          util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
+        if (!candidate.id && responsible_nodes.full()) {
+          return;
+        }
 
-          if (candidate.id && !responsible_nodes.would_insert(*candidate.id)) {
-            return;
-          }
+        if (candidate.id && !responsible_nodes.would_insert(*candidate.id)) {
+          return;
+        }
 
-          auto response_ =
-              compat([&](Cancel cancel, asio::yield_context yield) {
-                return query_get_data(key, candidate, closer_nodes, wd, &dbg,
-                                      cancel, yield);
-              })(yield);
+        auto response_ =
+            query_get_data(key, candidate, closer_nodes, wd, &dbg, yield);
 
-          if (!response_)
-            return;
-          if (!*response_)
-            return;
+        if (!response_)
+          return;
 
-          BencodedMap &response = **response_;
+        BencodedMap &response = *response_;
 
-          boost::optional<std::string> put_token =
-              response["token"].as_string();
+        boost::optional<std::string> put_token = response["token"].as_string();
 
-          if (!put_token)
-            return;
+        if (!put_token)
+          return;
 
-          if (candidate.id) {
-            responsible_nodes.insert(
-                {*candidate.id, {candidate.endpoint, std::move(*put_token)}});
-          }
-        },
-        yield);
-  })(cancel, yield[ec]);
+        if (candidate.id) {
+          responsible_nodes.insert(
+              {*candidate.id, {candidate.endpoint, std::move(*put_token)}});
+        }
+      },
+      yield);
 
-  if (ec) {
-    return or_throw<NodeID>(yield, ec, std::move(key));
+  if (!result) {
+    return std::unexpected(result.error());
   }
 
   bool success = false;
-  auto cancelled = cancel.connect([] {});
   WaitCondition wc(_exec);
   for (auto &i : responsible_nodes) {
-    task::spawn_detached(
-        _exec, [&, lock = wc.lock()](asio::yield_context yield) {
-          sys::error_code ec;
-
-          compat([&](Async yield) {
-            return send_write_query(i.second.node_endpoint, i.first, "put",
-                                    {{"id", _node_id.to_bytestring()},
-                                     {"v", data},
-                                     {"token", i.second.put_token}},
-                                    yield);
-          })(cancel, yield[ec]);
-          if (!ec) {
-            success = true;
-          }
-        });
+    yield.spawn([&, lock = wc.lock()](Async yield) {
+      auto r = send_write_query(i.second.node_endpoint, i.first, "put",
+                                {{"id", _node_id.to_bytestring()},
+                                 {"v", data},
+                                 {"token", i.second.put_token}},
+                                yield);
+      if (r) {
+        success = true;
+      }
+    });
   }
-  wc.wait(yield);
+  // Not cancellable because the coroutines above use our local variables.
+  std::ignore = wc.wait(yield.suppress_cancel());
 
-  ec = cancelled ? boost::asio::error::operation_aborted
-       : success ? sys::error_code()
-                 : boost::asio::error::network_down;
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
 
-  return or_throw<NodeID>(yield, ec, std::move(key));
+  if (!success) {
+    return std::unexpected(boost::asio::error::network_down);
+  }
+
+  return key;
 }
 
-boost::optional<MutableDataItem>
+std::expected<boost::optional<MutableDataItem>, sys::error_code>
 DhtNode::data_get_mutable(const sign::PublicKey &public_key,
-                          boost::string_view salt, Cancel &cancel,
-                          asio::yield_context yield) {
+                          boost::string_view salt, Async yield) {
   NodeID target_id = DataStore::mutable_get_id(public_key, salt);
 
-  sys::error_code ec;
   /*
    * This is a ProximitySet, really.
    */
@@ -601,15 +583,19 @@ DhtNode::data_get_mutable(const sign::PublicKey &public_key,
                                                 RESPONSIBLE_TRACKERS_PER_SWARM);
   boost::optional<MutableDataItem> data;
 
-  Cancel internal_cancel(cancel);
+  // Cancelled (besides when `yield` is) a while after a valid item is found,
+  // to stop the search.
+  Async local = yield;
 
   boost::optional<WatchDog> cancel_wd;
 
   DebugCtx dbg;
   dbg.enable_log = SPEED_DEBUG;
 
-  compat([&](Async yield) {
-    return collect(
+  std::expected<void, sys::error_code> result;
+
+  try {
+    result = collect(
         dbg, target_id,
         [&](const Contact &candidate, WatchDog &wd,
             util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
@@ -626,18 +612,13 @@ DhtNode::data_get_mutable(const sign::PublicKey &public_key,
            * early.
            */
 
-          auto response_ =
-              compat([&](Cancel cancel, asio::yield_context yield) {
-                return query_get_data2(target_id, candidate, closer_nodes, wd,
-                                       dbg, cancel, yield);
-              })(yield);
+          auto response_ = query_get_data2(target_id, candidate, closer_nodes,
+                                           wd, dbg, yield);
 
           if (!response_)
             return;
-          if (!*response_)
-            return;
 
-          BencodedMap &response = **response_;
+          BencodedMap &response = *response_;
 
           if (candidate.id) {
             responsible_nodes.insert({*candidate.id, boost::none});
@@ -680,30 +661,32 @@ DhtNode::data_get_mutable(const sign::PublicKey &public_key,
                * be fresh).
                */
               if (!cancel_wd) {
-                cancel_wd =
-                    WatchDog(_exec, std::chrono::seconds(5), [&] { cancel(); });
+                cancel_wd = WatchDog(_exec, std::chrono::seconds(5),
+                                     [&] { local.cancel(); });
               }
             }
           }
         },
-        yield);
-  })(internal_cancel, yield[ec]);
-
-  if (ec == asio::error::operation_aborted && !cancel && data) {
-    // Only internal cancel was called to indicate we're done
-    ec = sys::error_code();
+        local);
+  } catch (const Async::Cancelled &) {
+    if (yield.is_cancelled()) {
+      throw;
+    }
+    // Only `local` was cancelled, to indicate we're done.
+    return data;
   }
 
-  return or_throw(yield, ec, std::move(data));
+  if (!result) {
+    return std::unexpected(result.error());
+  }
+
+  return data;
 }
 
-NodeID DhtNode::data_put_mutable(MutableDataItem data, Cancel &cancel_signal,
-                                 asio::yield_context yield) {
-  Cancel local_cancel(cancel_signal);
-
+std::expected<NodeID, sys::error_code>
+DhtNode::data_put_mutable(MutableDataItem data, Async yield) {
   NodeID target_id = DataStore::mutable_get_id(data.public_key, data.salt);
 
-  sys::error_code ec;
   ProximityMap<boost::none_t> responsible_nodes(target_id,
                                                 RESPONSIBLE_TRACKERS_PER_SWARM);
 
@@ -713,7 +696,7 @@ NodeID DhtNode::data_put_mutable(MutableDataItem data, Cancel &cancel_signal,
 
   auto write_to_node = [&](const NodeID &id, udp::endpoint ep,
                            const string_view put_token, WatchDog &wd,
-                           Cancel &cancel, asio::yield_context yield) -> bool {
+                           Async yield) -> bool {
     BencodedMap put_message{
         {"id", _node_id.to_bytestring()},
         {"k", util::bytes::to_string(data.public_key.to_bytes())},
@@ -728,114 +711,99 @@ NodeID DhtNode::data_put_mutable(MutableDataItem data, Cancel &cancel_signal,
 
     wd.expires_after(_stats->max_reply_wait_time("put"));
 
-    sys::error_code ec;
-    compat([&](Async yield) {
-      return send_write_query(ep, id, "put", put_message, yield);
-    })(cancel, yield[ec]);
-
-    if (cancel)
-      ec = asio::error::operation_aborted;
-
-    return !ec ? true : false;
+    return send_write_query(ep, id, "put", put_message, yield).has_value();
   };
 
   std::set<udp::endpoint> blacklist;
 
-  compat([&](Async yield) {
-    return collect(
-        dbg, target_id,
-        [&](const Contact &candidate, WatchDog &wd,
-            util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
-          if (!candidate.id && responsible_nodes.full()) {
-            return;
-          }
+  // NOTE: Errors are ignored here: the outcome is decided by
+  // `responsible_nodes` below.
+  std::ignore = collect(
+      dbg, target_id,
+      [&](const Contact &candidate, WatchDog &wd,
+          util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
+        if (!candidate.id && responsible_nodes.full()) {
+          return;
+        }
 
-          if (candidate.id && !responsible_nodes.would_insert(*candidate.id)) {
-            return;
-          }
+        if (candidate.id && !responsible_nodes.would_insert(*candidate.id)) {
+          return;
+        }
 
-          if (blacklist.count(candidate.endpoint)) {
-            return;
-          }
+        if (blacklist.count(candidate.endpoint)) {
+          return;
+        }
 
-          auto response_ =
-              compat([&](Cancel cancel, asio::yield_context yield) {
-                return query_get_data3(target_id, candidate, closer_nodes, wd,
-                                       dbg, cancel, yield);
-              })(yield);
+        auto response_ =
+            query_get_data3(target_id, candidate, closer_nodes, wd, dbg, yield);
 
-          if (!response_ || !*response_) {
-            blacklist.insert(candidate.endpoint);
-            return;
-          }
+        if (!response_) {
+          blacklist.insert(candidate.endpoint);
+          return;
+        }
 
-          BencodedMap &response = **response_;
+        BencodedMap &response = *response_;
 
-          auto put_token = response["token"].as_string_view();
-          if (!put_token) {
-            return;
-          }
+        auto put_token = response["token"].as_string_view();
+        if (!put_token) {
+          return;
+        }
 
-          if (candidate.id) {
-            if (responsible_nodes.would_insert(*candidate.id)) {
-              auto write_success =
-                  compat([&](Cancel cancel, asio::yield_context yield) {
-                    return write_to_node(*candidate.id, candidate.endpoint,
-                                         *put_token, wd, cancel, yield);
-                  })(yield);
+        if (candidate.id) {
+          if (responsible_nodes.would_insert(*candidate.id)) {
+            auto write_success = write_to_node(
+                *candidate.id, candidate.endpoint, *put_token, wd, yield);
 
-              if (!write_success || !*write_success) {
-                responsible_nodes.insert({*candidate.id, boost::none});
-                return;
-              }
+            if (!write_success) {
+              responsible_nodes.insert({*candidate.id, boost::none});
+              return;
             }
           }
+        }
 
-          if (response["k"] !=
-              util::bytes::to_string(data.public_key.to_bytes())) {
-            return;
+        if (response["k"] !=
+            util::bytes::to_string(data.public_key.to_bytes())) {
+          return;
+        }
+
+        boost::optional<int64_t> response_seq = response["seq"].as_int();
+        if (!response_seq)
+          return;
+
+        auto response_sig = response["sig"].as_string_view();
+        if (!response_sig || response_sig->size() != sign::Signature::size)
+          return;
+
+        MutableDataItem item{
+            data.public_key,
+            data.salt,
+            response["v"],
+            *response_seq,
+            {util::bytes::to_array<uint8_t, sign::Signature::size>(
+                *response_sig)}};
+
+        if (item.verify()) {
+          if (*response_seq < data.sequence_number) {
+            /*
+             * This node has an old version of this data entry.
+             * Update it even if it is no longer responsible.
+             */
+            write_to_node(*candidate.id, candidate.endpoint, *put_token, wd,
+                          yield);
           }
+        }
+      },
+      yield);
 
-          boost::optional<int64_t> response_seq = response["seq"].as_int();
-          if (!response_seq)
-            return;
-
-          auto response_sig = response["sig"].as_string_view();
-          if (!response_sig || response_sig->size() != sign::Signature::size)
-            return;
-
-          MutableDataItem item{
-              data.public_key,
-              data.salt,
-              response["v"],
-              *response_seq,
-              {util::bytes::to_array<uint8_t, sign::Signature::size>(
-                  *response_sig)}};
-
-          if (item.verify()) {
-            if (*response_seq < data.sequence_number) {
-              /*
-               * This node has an old version of this data entry.
-               * Update it even if it is no longer responsible.
-               */
-              std::ignore =
-                  compat([&](Cancel cancel, asio::yield_context yield) {
-                    return write_to_node(*candidate.id, candidate.endpoint,
-                                         *put_token, wd, cancel, yield);
-                  })(yield);
-            }
-          }
-        },
-        yield);
-  })(local_cancel, yield[ec]);
-
-  if (cancel_signal) {
-    ec = asio::error::operation_aborted;
-  } else if (responsible_nodes.empty()) {
-    ec = asio::error::network_down;
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
   }
 
-  return or_throw<NodeID>(yield, ec, std::move(target_id));
+  if (responsible_nodes.empty()) {
+    return std::unexpected(asio::error::network_down);
+  }
+
+  return target_id;
 }
 
 void DhtNode::receive_loop(Async yield) {
@@ -1740,9 +1708,7 @@ std::expected<void, sys::error_code> DhtNode::bootstrap(Async yield) {
   /*
    * Lookup our own ID, constructing a basic path to ourselves.
    */
-  auto contacts = compat([&](Cancel cancel, asio::yield_context yield) {
-    return find_closest_nodes(_node_id, cancel, yield);
-  })(yield);
+  auto contacts = find_closest_nodes(_node_id, yield);
   if (!contacts) {
     return std::unexpected(contacts.error());
   }
@@ -1814,46 +1780,46 @@ DhtNode::collect(DebugCtx &dbg, const NodeID &target_id, Evaluate &&evaluate,
   return {};
 }
 
-std::vector<NodeContact>
-DhtNode::find_closest_nodes(NodeID target_id, Cancel &cancel_signal,
-                            asio::yield_context yield) {
-  sys::error_code ec;
+std::expected<std::vector<NodeContact>, sys::error_code>
+DhtNode::find_closest_nodes(NodeID target_id, Async yield) {
   ProximityMap<udp::endpoint> out(target_id, RESPONSIBLE_TRACKERS_PER_SWARM);
 
   DebugCtx dbg;
   dbg.enable_log = SPEED_DEBUG;
 
-  compat([&](Async yield) {
-    return collect(
-        dbg, target_id,
-        [&](const Contact &candidate, WatchDog &dms,
-            util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
-          if (!candidate.id && out.full()) {
-            return;
-          }
-
-          if (candidate.id && !out.would_insert(*candidate.id)) {
-            return;
-          }
-
-          auto accepted = query_find_node2(target_id, candidate, closer_nodes,
-                                           dms, &dbg, yield);
-
-          if (accepted && *accepted && candidate.id) {
-            out.insert({*candidate.id, candidate.endpoint});
-          }
-
+  auto result = collect(
+      dbg, target_id,
+      [&](const Contact &candidate, WatchDog &dms,
+          util::AsyncQueue<NodeContact> &closer_nodes, Async yield) {
+        if (!candidate.id && out.full()) {
           return;
-        },
-        yield);
-  })(cancel_signal, yield[ec]);
+        }
+
+        if (candidate.id && !out.would_insert(*candidate.id)) {
+          return;
+        }
+
+        auto accepted = query_find_node2(target_id, candidate, closer_nodes,
+                                         dms, &dbg, yield);
+
+        if (accepted && *accepted && candidate.id) {
+          out.insert({*candidate.id, candidate.endpoint});
+        }
+
+        return;
+      },
+      yield);
+
+  if (!result) {
+    return std::unexpected(result.error());
+  }
 
   std::vector<NodeContact> output_set;
   for (auto &c : out) {
     output_set.push_back({c.first, c.second});
   }
 
-  return or_throw<std::vector<NodeContact>>(yield, ec, std::move(output_set));
+  return output_set;
 }
 
 std::expected<BencodedMap, sys::error_code>
@@ -2016,23 +1982,21 @@ DhtNode::query_get_peers(NodeID infohash, Contact node,
 }
 
 // http://bittorrent.org/beps/bep_0044.html#get-message
-boost::optional<BencodedMap> DhtNode::query_get_data(
-    NodeID key, Contact node, util::AsyncQueue<NodeContact> &closer_nodes,
-    WatchDog &dms, DebugCtx *dbg, Cancel &cancel, asio::yield_context yield) {
-  sys::error_code ec;
+boost::optional<BencodedMap>
+DhtNode::query_get_data(NodeID key, Contact node,
+                        util::AsyncQueue<NodeContact> &closer_nodes,
+                        WatchDog &dms, DebugCtx *dbg, Async yield) {
+  auto get_reply =
+      send_query_await_reply(node, "get",
+                             BencodedMap{{"id", _node_id.to_bytestring()},
+                                         {"target", key.to_bytestring()}},
+                             nullptr, nullptr, yield);
 
-  BencodedMap get_reply = compat([&](Async yield) {
-    return send_query_await_reply(node, "get",
-                                  BencodedMap{{"id", _node_id.to_bytestring()},
-                                              {"target", key.to_bytestring()}},
-                                  nullptr, nullptr, yield);
-  })(cancel, yield[ec]);
-
-  if (ec == asio::error::operation_aborted) {
+  if (!get_reply && get_reply.error() == asio::error::operation_aborted) {
     return boost::none;
   }
 
-  if (ec) {
+  if (!get_reply) {
     /*
      * Ideally, nodes that do not implement BEP 44 would reply to this
      * query with a "not implemented" error. But in practice, most do not
@@ -2044,34 +2008,29 @@ boost::optional<BencodedMap> DhtNode::query_get_data(
      * TODO: Perhaps using a separate routing table for BEP 44 nodes would
      * improve things here?
      */
-    compat([&](Async yield) {
-      return query_find_node2(key, node, closer_nodes, dms, dbg, yield);
-    })(cancel, yield);
+    std::ignore = query_find_node2(key, node, closer_nodes, dms, dbg, yield);
 
     return boost::none;
   }
 
-  if (get_reply["y"] != "r") {
+  if ((*get_reply)["y"] != "r") {
     /*
      * This is probably a node that does not implement BEP 44.
      * Query it using find_node instead. Ignore errors and hope for
      * the best; we are just trying to find some closer nodes here.
      */
-    compat([&](Async yield) {
-      return query_find_node2(key, node, closer_nodes, dms, dbg, yield);
-    })(cancel, yield);
+    std::ignore = query_find_node2(key, node, closer_nodes, dms, dbg, yield);
 
     return boost::none;
   }
 
-  BencodedMap *response = get_reply["r"].as_map();
+  BencodedMap *response = (*get_reply)["r"].as_map();
 
   if (!response)
     return boost::none;
 
-  compat([&](Async yield) {
-    return read_nodes(is_v4(), *response, _peer_filter, closer_nodes, yield);
-  })(cancel, yield[ec]);
+  std::ignore =
+      read_nodes(is_v4(), *response, _peer_filter, closer_nodes, yield);
 
   return {std::move(*response)};
 }
@@ -2079,16 +2038,18 @@ boost::optional<BencodedMap> DhtNode::query_get_data(
 boost::optional<BencodedMap>
 DhtNode::query_get_data2(NodeID key, Contact node,
                          util::AsyncQueue<NodeContact> &closer_nodes,
-                         WatchDog &dms, DebugCtx &dbg, Cancel &cancel_signal,
-                         asio::yield_context yield) {
-  sys::error_code ec;
-
-  assert(!cancel_signal);
+                         WatchDog &dms, DebugCtx &dbg, Async yield) {
   dms.expires_after(_stats->max_reply_wait_time("get") +
                     _stats->max_reply_wait_time("find_node"));
 
-  Cancel local_cancel(cancel_signal);
+  // Cancelled (besides when `yield` is) when the `get` query below gets a
+  // reply, or when the fallback `find_node` query completes first.
+  Async local = yield;
   WaitCondition wc(_exec);
+
+  // Wait for the fallback `find_node` query (if any). Not cancellable
+  // because it uses our local variables.
+  auto join = [&] { std::ignore = wc.wait(yield.suppress_cancel()); };
 
   // Ideally, nodes that do not implement BEP 44 would reply to this query
   // with a "not implemented" error. But in practice, most do not reply at
@@ -2096,59 +2057,58 @@ DhtNode::query_get_data2(NodeID key, Contact node,
   // case), the lookup might fail entirely. But doing an entire search
   // through nodes without BEP 44 support slows things down quite a lot.
   WatchDog wd(_exec, _stats->max_reply_wait_time("get"), [&]() mutable {
-    if (local_cancel)
+    if (local.is_cancelled())
       return;
-    task::spawn_detached(
-        _exec, [&, lock = wc.lock()](asio::yield_context yield) {
-          if (dbg)
-            cerr << dbg << "query_find_node2 start " << node << "\n";
-          sys::error_code ec;
-          compat([&](Async yield) {
-            return query_find_node2(key, node, closer_nodes, dms, &dbg, yield);
-          })(local_cancel, yield[ec]);
-          if (dbg)
-            cerr << dbg << "query_find_node2 end " << node << "\n";
-          local_cancel();
-        });
+    local.spawn([&, lock = wc.lock()](Async yield) {
+      if (dbg)
+        cerr << dbg << "query_find_node2 start " << node << "\n";
+      std::ignore = query_find_node2(key, node, closer_nodes, dms, &dbg, yield);
+      if (dbg)
+        cerr << dbg << "query_find_node2 end " << node << "\n";
+      local.cancel();
+    });
   });
 
-  assert(!cancel_signal);
-  assert(!local_cancel);
   if (dbg)
     cerr << dbg << "send_query_await_reply get start " << node << "\n";
-  BencodedMap get_reply = compat([&](Async yield) {
-    return send_query_await_reply(node, "get",
-                                  BencodedMap{{"id", _node_id.to_bytestring()},
-                                              {"target", key.to_bytestring()}},
-                                  &dms, &dbg, yield);
-  })(local_cancel, yield[ec]);
+
+  std::expected<BencodedMap, sys::error_code> get_reply =
+      std::unexpected(asio::error::operation_aborted);
+
+  try {
+    get_reply =
+        send_query_await_reply(node, "get",
+                               BencodedMap{{"id", _node_id.to_bytestring()},
+                                           {"target", key.to_bytestring()}},
+                               &dms, &dbg, local);
+  } catch (const Async::Cancelled &) {
+    if (yield.is_cancelled()) {
+      join();
+      throw;
+    }
+    // Otherwise the `find_node` query completed first.
+  }
 
   if (dbg)
-    cerr << dbg << "send_query_await_reply get end: " << node
-         << "; ec=" << util::str(ec) << "\n";
-  sys::error_code ec_;
+    cerr << dbg << "send_query_await_reply get end: " << node << "; ec="
+         << util::str(get_reply ? sys::error_code() : get_reply.error())
+         << "\n";
 
-  if (cancel_signal)
-    ec = asio::error::operation_aborted;
-
-  if (ec || get_reply["y"] != "r") {
-    wc.wait(yield[ec_]);
+  if (!get_reply || (*get_reply)["y"] != "r") {
+    join();
     return boost::none;
   }
 
-  local_cancel();
-  wc.wait(yield[ec_]);
+  local.cancel();
+  join();
 
-  std::vector<NodeContact> closer_nodes_v;
-
-  BencodedMap *response = get_reply["r"].as_map();
+  BencodedMap *response = (*get_reply)["r"].as_map();
 
   if (!response)
     return boost::none;
 
-  compat([&](Async yield) {
-    return read_nodes(is_v4(), *response, _peer_filter, closer_nodes, yield);
-  })(cancel_signal, yield[ec]);
+  std::ignore =
+      read_nodes(is_v4(), *response, _peer_filter, closer_nodes, yield);
 
   return {std::move(*response)};
 }
@@ -2156,51 +2116,32 @@ DhtNode::query_get_data2(NodeID key, Contact node,
 boost::optional<BencodedMap>
 DhtNode::query_get_data3(NodeID key, Contact node,
                          util::AsyncQueue<NodeContact> &closer_nodes,
-                         WatchDog &dms, DebugCtx &dbg, Cancel &cancel_signal,
-                         asio::yield_context yield) {
-  sys::error_code ec;
-
-  assert(!cancel_signal);
-  // dms.expires_after( _stats->max_reply_wait_time("get")
-  //                  + _stats->max_reply_wait_time("find_node"));
-
-  Cancel local_cancel(cancel_signal);
-  // WaitCondition wc(_exec);
-
-  assert(!cancel_signal);
-  assert(!local_cancel);
+                         WatchDog &dms, DebugCtx &dbg, Async yield) {
   if (dbg)
     cerr << dbg << "send_query_await_reply get start " << node << "\n";
-  BencodedMap get_reply = compat([&](Async yield) {
-    return send_query_await_reply(node, "get",
-                                  BencodedMap{{"id", _node_id.to_bytestring()},
-                                              {"target", key.to_bytestring()}},
-                                  &dms, &dbg, yield);
-  })(local_cancel, yield[ec]);
+
+  auto get_reply =
+      send_query_await_reply(node, "get",
+                             BencodedMap{{"id", _node_id.to_bytestring()},
+                                         {"target", key.to_bytestring()}},
+                             &dms, &dbg, yield);
 
   if (dbg)
-    cerr << dbg << "send_query_await_reply get end: " << node
-         << "; ec=" << util::str(ec) << "\n";
+    cerr << dbg << "send_query_await_reply get end: " << node << "; ec="
+         << util::str(get_reply ? sys::error_code() : get_reply.error())
+         << "\n";
 
-  if (cancel_signal)
-    ec = asio::error::operation_aborted;
-
-  if (ec || get_reply["y"] != "r") {
+  if (!get_reply || (*get_reply)["y"] != "r") {
     return boost::none;
   }
 
-  local_cancel();
-
-  std::vector<NodeContact> closer_nodes_v;
-
-  BencodedMap *response = get_reply["r"].as_map();
+  BencodedMap *response = (*get_reply)["r"].as_map();
 
   if (!response)
     return boost::none;
 
-  compat([&](Async yield) {
-    return read_nodes(is_v4(), *response, _peer_filter, closer_nodes, yield);
-  })(cancel_signal, yield[ec]);
+  std::ignore =
+      read_nodes(is_v4(), *response, _peer_filter, closer_nodes, yield);
 
   return {std::move(*response)};
 }
@@ -2451,40 +2392,37 @@ MainlineDht::tracker_get_peers(NodeID infohash, Async yield) {
   return output;
 }
 
-boost::optional<BencodedValue>
-MainlineDht::immutable_get(NodeID key, Cancel &cancel_signal,
-                           asio::yield_context yield) {
+std::expected<BencodedValue, sys::error_code>
+MainlineDht::immutable_get(NodeID key, Async yield) {
   std::optional<BencodedValue> output;
-  sys::error_code ec;
 
+  // NOTE: Not a child of `yield`'s cancel: cancelling `yield` only stops the
+  // wait below, the attempts are then cancelled with this.
   Cancel cancel_attempts;
 
   SuccessCondition success_condition(_exec);
   WaitCondition completed_condition(_exec);
   for (auto &i : _nodes) {
-    task::spawn_detached(_exec, [&, success = success_condition.lock(),
-                                 complete = completed_condition.lock()](
-                                    asio::yield_context yield) {
-      if (!i.second->ready()) {
-        return;
-      }
+    yield.spawn(cancel_attempts,
+                [&, success = success_condition.lock(),
+                 complete = completed_condition.lock()](Async yield) {
+                  if (!i.second->ready()) {
+                    return;
+                  }
 
-      sys::error_code ec;
-      auto data = compat(
-          [&](Async yield)
-              -> std::expected<std::optional<BencodedValue>, sys::error_code> {
-            return i.second->data_get_immutable(key, yield);
-          })(cancel_attempts, yield[ec]);
+                  auto data = i.second->data_get_immutable(key, yield);
 
-      if (!ec && data) {
-        output = data;
-        success.release(true);
-      }
-    });
+                  if (data) {
+                    output = std::move(data);
+                    success.release(true);
+                  }
+                });
   }
-  auto cancelled = cancel_signal.connect([&] { success_condition.cancel(); });
+  auto cancelled = yield.cancel_slot([&] { success_condition.cancel(); });
 
   auto terminated = _cancel.connect([&] { success_condition.cancel(); });
+
+  sys::error_code ec;
 
   if (!success_condition.wait_for_success(yield)) {
     if (success_condition.cancelled()) {
@@ -2496,44 +2434,53 @@ MainlineDht::immutable_get(NodeID key, Cancel &cancel_signal,
 
   cancel_attempts();
 
-  completed_condition.wait(yield);
+  // Not cancellable because the coroutines above use our local variables.
+  std::ignore = completed_condition.wait(yield.suppress_cancel());
 
-  return or_throw<boost::optional<BencodedValue>>(yield, ec);
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
+
+  if (ec) {
+    return std::unexpected(ec);
+  }
+
+  return std::move(*output);
 }
 
-void MainlineDht::mutable_put(const MutableDataItem &data, Cancel &top_cancel,
-                              asio::yield_context yield) {
-  Cancel cancel(top_cancel);
+std::expected<void, sys::error_code>
+MainlineDht::mutable_put(const MutableDataItem &data, Async yield) {
+  // Cancelled (besides when `yield` is) once the data has been put
+  // successfully, to stop the remaining attempts.
+  Async local = yield;
 
   SuccessCondition condition(_exec);
   WaitCondition wait_all(_exec);
 
   for (auto &i : _nodes) {
-    task::spawn_detached(
-        _exec, [&, lock = condition.lock(),
-                lock_all = wait_all.lock()](asio::yield_context yield) {
+    local.spawn(
+        [&, lock = condition.lock(), lock_all = wait_all.lock()](Async yield) {
           if (!i.second->ready()) {
             return;
           }
 
-          sys::error_code ec;
-          i.second->data_put_mutable(data, cancel, yield[ec]);
+          auto result = i.second->data_put_mutable(data, yield);
 
-          if (ec)
+          if (!result)
             return;
 
           lock.release(true);
         });
   }
 
-  auto cancelled = cancel.connect([&] { condition.cancel(); });
+  auto cancelled = yield.cancel_slot([&] { condition.cancel(); });
 
   auto terminated = _cancel.connect([&] { condition.cancel(); });
 
   sys::error_code ec;
 
   if (condition.wait_for_success(yield)) {
-    cancel();
+    local.cancel();
   } else {
     if (condition.cancelled()) {
       ec = asio::error::operation_aborted;
@@ -2542,43 +2489,52 @@ void MainlineDht::mutable_put(const MutableDataItem &data, Cancel &top_cancel,
     }
   }
 
-  wait_all.wait(yield);
+  // Not cancellable because the coroutines above use our local variables.
+  std::ignore = wait_all.wait(yield.suppress_cancel());
 
-  return or_throw(yield, ec);
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
+
+  if (ec) {
+    return std::unexpected(ec);
+  }
+
+  return {};
 }
 
-boost::optional<MutableDataItem>
+std::expected<MutableDataItem, sys::error_code>
 MainlineDht::mutable_get(const sign::PublicKey &public_key,
-                         boost::string_view salt, Cancel &cancel_signal,
-                         asio::yield_context yield) {
+                         boost::string_view salt, Async yield) {
   boost::optional<MutableDataItem> output;
-  sys::error_code ec;
 
+  // NOTE: Not a child of `yield`'s cancel: cancelling `yield` only stops the
+  // wait below, the attempts are then cancelled with this.
   Cancel cancel_attempts;
 
   SuccessCondition success_condition(_exec);
   WaitCondition completed_condition(_exec);
 
   for (auto &i : _nodes) {
-    task::spawn_detached(_exec, [&, success = success_condition.lock(),
-                                 complete = completed_condition.lock()](
-                                    asio::yield_context yield) {
-      // if (!i.second->ready()) {
-      //     return;
-      // }
+    yield.spawn(
+        cancel_attempts, [&, success = success_condition.lock(),
+                          complete = completed_condition.lock()](Async yield) {
+          // if (!i.second->ready()) {
+          //     return;
+          // }
 
-      sys::error_code ec;
-      boost::optional<MutableDataItem> data = i.second->data_get_mutable(
-          public_key, salt, cancel_attempts, yield[ec]);
+          auto data = i.second->data_get_mutable(public_key, salt, yield);
 
-      if (!ec && data) {
-        output = data;
-        success.release(true);
-      }
-    });
+          if (data && *data) {
+            output = std::move(*data);
+            success.release(true);
+          }
+        });
   }
-  auto cancelled = cancel_signal.connect([&] { success_condition.cancel(); });
+  auto cancelled = yield.cancel_slot([&] { success_condition.cancel(); });
   auto terminated = _cancel.connect([&] { success_condition.cancel(); });
+
+  sys::error_code ec;
 
   if (!success_condition.wait_for_success(yield)) {
     if (success_condition.cancelled()) {
@@ -2590,9 +2546,18 @@ MainlineDht::mutable_get(const sign::PublicKey &public_key,
 
   cancel_attempts();
 
-  completed_condition.wait(yield);
+  // Not cancellable because the coroutines above use our local variables.
+  std::ignore = completed_condition.wait(yield.suppress_cancel());
 
-  return or_throw(yield, ec, std::move(output));
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
+
+  if (ec) {
+    return std::unexpected(ec);
+  }
+
+  return std::move(*output);
 }
 
 bool MainlineDht::is_peer_allowed(UdpEndpoint const &ep) const {

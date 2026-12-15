@@ -246,8 +246,12 @@ int main(int argc, const char **argv) {
 
         auto salt = ouinet::util::sha1_digest(get_cmd.dht_key);
 
-        auto opt_data = dht->mutable_get(
-            get_cmd.public_key, as_string_view(salt), cancel, yield[ec]);
+        auto get_result = dht->mutable_get(
+            get_cmd.public_key, as_string_view(salt), Async(yield, cancel));
+        boost::optional<MutableDataItem> opt_data;
+        ec = get_result ? sys::error_code() : get_result.error();
+        if (get_result)
+          opt_data = std::move(*get_result);
 
         if (ec) {
           cerr << "Error dht->mutable_get " << ec.message() << endl;
@@ -292,7 +296,8 @@ int main(int argc, const char **argv) {
         auto item = MutableDataItem::sign(
             put_cmd.dht_value, seq, as_string_view(salt), put_cmd.private_key);
 
-        dht->mutable_put(item, cancel, yield[ec]);
+        auto put_result = dht->mutable_put(item, Async(yield, cancel));
+        ec = put_result ? sys::error_code() : put_result.error();
 
         if (ec) {
           cerr << "FINISH: Error " << ec.message()
@@ -335,7 +340,8 @@ int main(int argc, const char **argv) {
                 auto item = MutableDataItem::sign(
                     val, seq, as_string_view(salt), stress_cmd.private_key);
 
-                dht->mutable_put(item, cancel, yield[ec]);
+                auto put_result = dht->mutable_put(item, Async(yield, cancel));
+                ec = put_result ? sys::error_code() : put_result.error();
 
                 if (ec) {
                   cerr << "FINISH" << i << ": Error " << ec.message()

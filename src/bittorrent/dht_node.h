@@ -122,8 +122,8 @@ public:
    * @return The ID as which this data is known in the DHT, equal to the
    *         sha1 hash of the bencoded $data.
    */
-  NodeID data_put_immutable(const BencodedValue &data, Cancel &,
-                            asio::yield_context);
+  std::expected<NodeID, sys::error_code>
+  data_put_immutable(const BencodedValue &data, Async);
 
   /**
    * Search the DHT for BEP-44 mutable data item with a given (public key, salt)
@@ -133,9 +133,9 @@ public:
    *
    * TODO: Implement minimum sequence number if we ever need it.
    */
-  boost::optional<MutableDataItem>
+  std::expected<boost::optional<MutableDataItem>, sys::error_code>
   data_get_mutable(const sign::PublicKey &public_key, boost::string_view salt,
-                   Cancel &, asio::yield_context);
+                   Async);
 
   /**
    * Store a pre-signed BEP-44 mutable data item in the DHT. The data item
@@ -145,7 +145,8 @@ public:
    *
    * TODO: Implement compare-and-swap if we ever need it.
    */
-  NodeID data_put_mutable(MutableDataItem data, Cancel &, asio::yield_context);
+  std::expected<NodeID, sys::error_code> data_put_mutable(MutableDataItem data,
+                                                          Async);
 
   // http://bittorrent.org/beps/bep_0005.html#ping
   std::expected<BencodedMap, sys::error_code> send_ping(NodeContact contact,
@@ -216,8 +217,8 @@ private:
   std::expected<BootstrapResult, sys::error_code>
       bootstrap_single(bootstrap::Address, Async);
 
-  std::vector<NodeContact> find_closest_nodes(NodeID target_id, Cancel &,
-                                              asio::yield_context);
+  std::expected<std::vector<NodeContact>, sys::error_code>
+  find_closest_nodes(NodeID target_id, Async);
 
   std::string new_transaction_string();
 
@@ -230,15 +231,17 @@ private:
   boost::optional<BencodedMap>
   query_get_data(NodeID key, Contact node,
                  util::AsyncQueue<NodeContact> &closer_nodes, WatchDog &dms,
-                 DebugCtx *dbg, Cancel &, asio::yield_context);
+                 DebugCtx *dbg, Async);
 
-  boost::optional<BencodedMap> query_get_data2(
-      NodeID key, Contact node, util::AsyncQueue<NodeContact> &closer_nodes,
-      WatchDog &dead_man_switch, DebugCtx &, Cancel &, asio::yield_context);
+  boost::optional<BencodedMap>
+  query_get_data2(NodeID key, Contact node,
+                  util::AsyncQueue<NodeContact> &closer_nodes,
+                  WatchDog &dead_man_switch, DebugCtx &, Async);
 
-  boost::optional<BencodedMap> query_get_data3(
-      NodeID key, Contact node, util::AsyncQueue<NodeContact> &closer_nodes,
-      WatchDog &dead_man_switch, DebugCtx &, Cancel &, asio::yield_context);
+  boost::optional<BencodedMap>
+  query_get_data3(NodeID key, Contact node,
+                  util::AsyncQueue<NodeContact> &closer_nodes,
+                  WatchDog &dead_man_switch, DebugCtx &, Async);
 
   struct TrackerNode {
     asio::ip::udp::endpoint node_endpoint;
