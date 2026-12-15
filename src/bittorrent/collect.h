@@ -5,7 +5,6 @@
 #include <map>
 
 #include "../util/async_queue.h"
-#include "../util/compat.h"
 #include "../util/debug.h"
 #include "../util/scheduler.h"
 #include "../util/wait_condition.h"
@@ -63,9 +62,7 @@ void collect(DebugCtx dbg, CandidateSet first_candidates, Evaluate &&evaluate,
            << "Start waiting for job (current count:" << scheduler.slot_count()
            << ")\n";
 
-    auto slot = compat([&](Cancel cancel, asio::yield_context yield) {
-      return scheduler.wait_for_slot(cancel, yield);
-    })(local_yield);
+    auto slot = scheduler.wait_for_slot(local_yield);
 
     if (dbg)
       cerr << dbg

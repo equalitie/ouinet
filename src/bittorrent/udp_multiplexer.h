@@ -3,13 +3,14 @@
 #include "../async_sleep.h"
 #include "../logger.h"
 #include "../namespaces.h"
-#include "../or_throw.h"
 #include "../task.h"
+#include "../util/async.h"
 #include "../util/condition_variable.h"
 #include "asio_utp/udp_multiplexer.hpp"
 #include "rate_counter.h"
 #include <boost/asio/buffer.hpp>
 #include <boost/utility/string_view.hpp>
+#include <expected>
 #include <iostream>
 #include <list>
 
@@ -62,14 +63,14 @@ public:
 
   AsioExecutor get_executor();
 
-  void send(std::string &&message, const udp::endpoint &to, Cancel &,
-            asio::yield_context);
+  std::expected<void, sys::error_code>
+  send(std::string &&message, const udp::endpoint &to, Async yield);
 
   // NOTE: The pointer inside the returned string_view is guaranteed to
   // be valid only until the next coroutine based async IO call or until
   // the coroutine that runs this function exits (whichever comes first).
-  const boost::string_view receive(udp::endpoint &from, Cancel &,
-                                   asio::yield_context);
+  std::expected<boost::string_view, sys::error_code>
+  receive(udp::endpoint &from, Async yield);
 
   udp::endpoint local_endpoint() const { return _socket.local_endpoint(); }
 
@@ -225,9 +226,9 @@ inline UdpMultiplexer::~UdpMultiplexer() {
   _socket.close(ec);
 }
 
-inline void UdpMultiplexer::send(std::string &&message, const udp::endpoint &to,
-                                 Cancel &cancel_signal,
-                                 asio::yield_context yield) {
+inline std::expected<void, sys::error_code>
+UdpMultiplexer::send(std::string &&message, const udp::endpoint &to,
+                     Async yield) {
   ConditionVariable condition(get_executor());
 
   auto ec = std::make_shared<sys::error_code>();
@@ -240,23 +241,28 @@ inline void UdpMultiplexer::send(std::string &&message, const udp::endpoint &to,
   auto sent_slot =
       _send_queue.back().sent_signal.connect([&]() { condition.notify(); });
 
-  auto cancelled = cancel_signal.connect([&] { condition.notify(); });
-
   auto terminated = _terminate_signal.connect([&] { condition.notify(); });
 
   _send_queue_nonempty.notify();
-  condition.wait(yield);
 
-  if (cancelled || terminated) {
-    *ec = asio::error::operation_aborted;
+  // Throws `Async::Cancelled` if `yield` gets cancelled.
+  if (auto r = condition.wait(yield); !r) {
+    return r;
   }
 
-  return or_throw(yield, *ec);
+  if (terminated) {
+    return std::unexpected(asio::error::operation_aborted);
+  }
+
+  if (*ec) {
+    return std::unexpected(*ec);
+  }
+
+  return {};
 }
 
-inline const boost::string_view
-UdpMultiplexer::receive(udp::endpoint &from, Cancel &cancel,
-                        asio::yield_context yield) {
+inline std::expected<boost::string_view, sys::error_code>
+UdpMultiplexer::receive(udp::endpoint &from, Async yield) {
   ConditionVariable condition(get_executor());
 
   sys::error_code ec;
@@ -272,18 +278,19 @@ UdpMultiplexer::receive(udp::endpoint &from, Cancel &cancel,
   };
   _receive_queue.push_back(recv_entry);
 
-  auto cancelled = cancel.connect([&] { condition.notify(); });
-
   auto terminated = _terminate_signal.connect([&] { condition.notify(); });
 
-  condition.wait(yield);
+  // Throws `Async::Cancelled` if `yield` gets cancelled.
+  if (auto r = condition.wait(yield); !r) {
+    return std::unexpected(r.error());
+  }
 
-  if (cancelled || terminated) {
-    return or_throw<boost::string_view>(yield, asio::error::operation_aborted);
+  if (terminated) {
+    return std::unexpected(asio::error::operation_aborted);
   }
 
   if (ec) {
-    return or_throw<boost::string_view>(yield, ec);
+    return std::unexpected(ec);
   }
 
   return buffer;
