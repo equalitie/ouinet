@@ -56,119 +56,134 @@ void collect(DebugCtx dbg, CandidateSet first_candidates, Evaluate &&evaluate,
 
   Async local_yield(yield);
 
-  while (true) {
-    if (dbg)
-      cerr << dbg
-           << "Start waiting for job (current count:" << scheduler.slot_count()
-           << ")\n";
+  // If `yield` gets cancelled while jobs are running, wait for them to finish
+  // (they get cancelled too) before rethrowing, as they use our local
+  // variables (and the caller's, through `evaluate`).
+  auto join = [&] {
+    local_yield.cancel();
+    std::ignore = all_done.wait(yield.suppress_cancel());
+  };
 
-    auto slot = scheduler.wait_for_slot(local_yield);
+  try {
+    while (true) {
+      if (dbg)
+        cerr << dbg << "Start waiting for job (current count:"
+             << scheduler.slot_count() << ")\n";
 
-    if (dbg)
-      cerr << dbg
-           << " Done waiting for job (job count:" << scheduler.slot_count()
-           << ")\n";
-
-    if (!slot)
-      break;
-
-    auto candidate_i = pick_candidate();
-
-    std::queue<NodeContact> cs;
-
-    while (candidate_i == candidates.end()) {
-      if (active_jobs.empty() && new_candidates.size() == 0) {
-        break;
-      }
+      auto slot = scheduler.wait_for_slot(local_yield);
 
       if (dbg)
-        cerr << dbg << " Start waiting for candidate (active jobs:"
-             << active_jobs.size()
-             << " new_candidates:" << new_candidates.size() << ")\n";
+        cerr << dbg
+             << " Done waiting for job (job count:" << scheduler.slot_count()
+             << ")\n";
 
-      auto result = new_candidates.async_pop_one_or_more(cs, yield);
-
-      if (dbg)
-        cerr << dbg << " End waiting for candidate " << debug(result) << " "
-             << cs.size() << "\n";
-
-      if (result == std::unexpected(asio::error::eof)) {
-        continue;
-      }
-
-      if (!result)
+      if (!slot)
         break;
 
-      while (!cs.empty()) {
-        auto c = std::move(cs.front());
-        cs.pop();
-        bool added = candidates.insert({c, unused}).second;
-        if (dbg && added)
-          cerr << dbg << "     + " << c << "\n";
+      auto candidate_i = pick_candidate();
+
+      std::queue<NodeContact> cs;
+
+      while (candidate_i == candidates.end()) {
+        if (active_jobs.empty() && new_candidates.size() == 0) {
+          break;
+        }
+
+        if (dbg)
+          cerr << dbg << " Start waiting for candidate (active jobs:"
+               << active_jobs.size()
+               << " new_candidates:" << new_candidates.size() << ")\n";
+
+        auto result = new_candidates.async_pop_one_or_more(cs, yield);
+
+        if (dbg)
+          cerr << dbg << " End waiting for candidate " << debug(result) << " "
+               << cs.size() << "\n";
+
+        if (result == std::unexpected(asio::error::eof)) {
+          continue;
+        }
+
+        if (!result)
+          break;
+
+        while (!cs.empty()) {
+          auto c = std::move(cs.front());
+          cs.pop();
+          bool added = candidates.insert({c, unused}).second;
+          if (dbg && added)
+            cerr << dbg << "     + " << c << "\n";
+        }
+
+        candidate_i = pick_candidate();
       }
 
-      candidate_i = pick_candidate();
+      if (candidate_i == candidates.end())
+        break;
+
+      auto job_id = next_job_id++;
+      active_jobs.insert(job_id);
+
+      local_yield.spawn([&, candidate = candidate_i->first, job_id,
+                         lock = all_done.lock(),
+                         slot = std::move(slot)](auto yield) mutable {
+        bool on_finish_called = false;
+
+        auto on_finish = [&]() mutable {
+          if (on_finish_called)
+            return;
+          on_finish_called = true;
+
+          active_jobs.erase(job_id);
+          slot = Scheduler::Slot();
+
+          // Make sure we don't get stuck waiting for candidates when
+          // there is no more work and this candidate has not returned
+          // any new ones.
+          new_candidates.push_back(NodeContact(), asio::error::eof);
+        };
+
+        bool is_first_round = first_candidates.count(candidate);
+
+        if (is_first_round) {
+          WatchDog wd(yield.get_executor(), std::chrono::seconds(5),
+                      [&]() mutable {
+                        if (dbg)
+                          cerr << dbg << "dismiss " << candidate << "\n";
+                        on_finish();
+                      });
+
+          WatchDog dummy_wd;
+
+          evaluate(candidate, dummy_wd, new_candidates, yield);
+        } else {
+          WatchDog wd(yield.get_executor(), std::chrono::milliseconds(200),
+                      [&]() mutable {
+                        if (dbg)
+                          cerr << dbg << "dismiss " << candidate << "\n";
+                        on_finish();
+                      });
+
+          evaluate(candidate, wd, new_candidates, yield);
+        }
+
+        on_finish();
+      });
     }
 
-    if (candidate_i == candidates.end())
-      break;
-
-    auto job_id = next_job_id++;
-    active_jobs.insert(job_id);
-
-    local_yield.spawn([&, candidate = candidate_i->first, job_id,
-                       lock = all_done.lock(),
-                       slot = std::move(slot)](auto yield) mutable {
-      bool on_finish_called = false;
-
-      auto on_finish = [&]() mutable {
-        if (on_finish_called)
-          return;
-        on_finish_called = true;
-
-        active_jobs.erase(job_id);
-        slot = Scheduler::Slot();
-
-        // Make sure we don't get stuck waiting for candidates when
-        // there is no more work and this candidate has not returned
-        // any new ones.
-        new_candidates.push_back(NodeContact(), asio::error::eof);
-      };
-
-      bool is_first_round = first_candidates.count(candidate);
-
-      if (is_first_round) {
-        WatchDog wd(yield.get_executor(), std::chrono::seconds(5),
-                    [&]() mutable {
-                      if (dbg)
-                        cerr << dbg << "dismiss " << candidate << "\n";
-                      on_finish();
-                    });
-
-        WatchDog dummy_wd;
-
-        evaluate(candidate, dummy_wd, new_candidates, yield);
-      } else {
-        WatchDog wd(yield.get_executor(), std::chrono::milliseconds(200),
-                    [&]() mutable {
-                      if (dbg)
-                        cerr << dbg << "dismiss " << candidate << "\n";
-                      on_finish();
-                    });
-
-        evaluate(candidate, wd, new_candidates, yield);
-      }
-
-      on_finish();
-    });
+  } catch (const Async::Cancelled &) {
+    join();
+    throw;
   }
-
-  local_yield.cancel();
 
   if (dbg)
     cerr << dbg << " >>>>>>>>>>>>>>>>>>> DONE <<<<<<<<<<<<<<<<<<<<\n";
 
-  all_done.wait(yield);
+  join();
+
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
 }
 
 } // namespace ouinet::bittorrent
