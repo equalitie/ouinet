@@ -32,11 +32,14 @@ auto action(Token token, Args &&...args) {
             std::is_same_v<asio::associated_executor_t<decltype(handler)>,
                            ExecType>);
 
-        asio::post(asio::get_associated_executor(handler),
-                   [handler = std::move(handler),
-                    ... args = std::forward<Args>(args)]() mutable {
-                     handler(std::forward<Args>(args)...);
-                   });
+        // Get the executor before `handler` is moved into the lambda below
+        // (the order of evaluation of function arguments is unspecified).
+        auto exec = asio::get_associated_executor(handler);
+
+        asio::post(exec, [handler = std::move(handler),
+                          ... args = std::forward<Args>(args)]() mutable {
+          handler(std::forward<Args>(args)...);
+        });
       },
       token);
 }
