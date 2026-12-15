@@ -13,7 +13,6 @@
 #define private public
 #include <bittorrent/code.h>
 #include <bittorrent/dht_node.h>
-#include <util/compat.h>
 #include <util/hash.h>
 
 #include "async_sleep.h"
@@ -85,7 +84,8 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
 
     NodeID infohash = util::sha1_digest("ouinet-test-" + to_string(time(0)));
 
-    compat([&](Async yield) { return dht.start(yield); })(yield[ec]);
+    auto started = dht.start(Async(yield));
+    ec = started ? sys::error_code() : started.error();
 
     asio::steady_timer timer(dht.get_executor());
     while (!ec && !dht.ready()) {
@@ -97,9 +97,9 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
     const uint8_t max_retries = 5;
 
     for (uint8_t i = 0; i < max_retries; i++) {
-      compat([&](Async yield) {
-        return dht.tracker_announce(infohash, dht.wan_endpoint().port(), yield);
-      })(cancel_signal, yield[ec]);
+      auto announced = dht.tracker_announce(infohash, dht.wan_endpoint().port(),
+                                            Async(yield, cancel_signal));
+      ec = announced ? sys::error_code() : announced.error();
       if (!ec) {
         break;
       } else {
@@ -116,9 +116,9 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
     std::set<udp::endpoint> peers;
 
     for (uint8_t i = 0; i < max_retries; i++) {
-      peers = compat([&](Async yield) {
-        return dht.tracker_get_peers(infohash, yield);
-      })(cancel_signal, yield[ec]);
+      auto found = dht.tracker_get_peers(infohash, Async(yield, cancel_signal));
+      ec = found ? sys::error_code() : found.error();
+      peers = std::move(found).value_or(decltype(found)::value_type{});
       if (!ec) {
         break;
       } else {
@@ -187,7 +187,8 @@ BOOST_AUTO_TEST_CASE(
   size_t success_count = 0;
 
   task::spawn_detached(exec, [&](auto yield) {
-    compat([&](Async yield) { return dht.start(yield); })(yield[ec]);
+    auto started = dht.start(Async(yield));
+    ec = started ? sys::error_code() : started.error();
 
     BOOST_REQUIRE(!ec);
     BOOST_REQUIRE(dht.ready());

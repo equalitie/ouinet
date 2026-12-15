@@ -10,7 +10,6 @@
 #include "../src/constants.h"
 #include "../src/parse/number.h"
 #include "../src/task.h"
-#include "../src/util/compat.h"
 #include "asio_utp/udp_multiplexer.hpp"
 #include "progress.h"
 #include <boost/optional.hpp>
@@ -81,7 +80,8 @@ void wait_for_ready(DhtNode &dht, asio::yield_context yield) {
   sys::error_code ec;
   Progress progress(ex, "Bootstrapping");
 
-  compat([&](Async yield) { return dht.start(yield); })(yield[ec]);
+  auto started = dht.start(Async(yield));
+  ec = started ? sys::error_code() : started.error();
 
   asio::steady_timer timer(ex);
 
@@ -154,9 +154,10 @@ int main(int argc, const char **argv) {
         nc = NodeContact{my_id, *ep};
       }
 
-      BencodedMap initial_ping_reply = compat([&](Async yield) {
-        return dht.send_ping(nc, yield);
-      })(cancel, yield[ec]);
+      auto ping = dht.send_ping(nc, Async(yield, cancel));
+      ec = ping ? sys::error_code() : ping.error();
+      BencodedMap initial_ping_reply =
+          std::move(ping).value_or(decltype(ping)::value_type{});
       std::cout << initial_ping_reply << endl;
       if (!initial_ping_reply.empty()) {
         NodeID their_id = NodeID::from_bytestring(
@@ -176,9 +177,10 @@ int main(int argc, const char **argv) {
 
       auto peers = [&] {
         Progress p(ctx.get_executor(), "Announcing");
-        return compat([&](Async yield) {
-          return dht.tracker_announce(infohash, std::nullopt, yield);
-        })(cancel, yield[ec]);
+        auto r =
+            dht.tracker_announce(infohash, std::nullopt, Async(yield, cancel));
+        ec = r ? sys::error_code() : r.error();
+        return std::move(r).value_or(decltype(r)::value_type{});
       }();
 
       std::cout << "Found " << peers.size() << " peers\n";
@@ -194,9 +196,9 @@ int main(int argc, const char **argv) {
 
       auto peers = [&] {
         Progress p(ctx.get_executor(), "Getting peers");
-        auto ps = compat([&](Async yield) {
-          return dht.tracker_get_peers(infohash, yield);
-        })(cancel, yield[ec]);
+        auto r = dht.tracker_get_peers(infohash, Async(yield, cancel));
+        ec = r ? sys::error_code() : r.error();
+        auto ps = std::move(r).value_or(decltype(r)::value_type{});
         // Remove martian endpoints (cant't use `remove_if` on sets).
         for (auto it = ps.begin(); it != ps.end();)
           if (!PeerFilter::martian.is_allowed(*it))
