@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../or_throw.h"
+#include "async.h"
 #include "cancel.h"
 #include "condition_variable.h"
 #include <boost/intrusive/list.hpp>
@@ -18,16 +18,14 @@ namespace ouinet {
  * Scheduler s(exec, max_running_jobs);
  *
  * for (size_t i = 0; i < 100; ++i) {
- *     spawn(exec, [&s] (asio::yield_context yield) {
- *         system::error_code ec;
- *
+ *     spawn(exec, [&s] (Async yield) {
  *         // This blocks if we have more than `max_running_jobs` number of
  *         // Slots instantiated already. When a `slot` is destroyed (by
  *         // running out of scope) from some other coroutine, the next
- *         // coroutine in queue blocking on `wait_for_slow` will resume.
+ *         // coroutine in queue blocking on `wait_for_slot` will resume.
  *
- *         Slot slot = s.wait_for_slot(yield[ec])
- *         if (ec) return;
+ *         auto slot = s.wait_for_slot(yield);
+ *         if (!slot) return;
  *
  *         // Do your async tasks here with the guarantee that there will be
  *         // at most max_running_jobs running of them at any given time.
@@ -87,9 +85,8 @@ public:
   Scheduler(const AsioExecutor &, size_t max_running_jobs = 1);
   Scheduler(asio::io_context &, size_t max_running_jobs = 1);
 
-  Slot wait_for_slot(asio::yield_context yield);
-  Slot wait_for_slot(Cancel &, asio::yield_context yield);
-
+  // Fails with `operation_aborted` if the scheduler is destroyed while
+  // waiting, and throws `Async::Cancelled` if `yield` gets cancelled.
   [[nodiscard]]
   std::expected<Slot, sys::error_code> wait_for_slot(Async yield);
 
@@ -122,53 +119,33 @@ inline Scheduler::Scheduler(const AsioExecutor &exec, size_t max_running_jobs)
 inline Scheduler::Scheduler(asio::io_context &ctx, size_t max_running_jobs)
     : _exec(ctx.get_executor()), _max_running_jobs(max_running_jobs) {}
 
-inline Scheduler::Slot Scheduler::wait_for_slot(asio::yield_context yield) {
-  Cancel unused_cancel;
-  return wait_for_slot(unused_cancel, yield);
-}
-
 inline std::expected<Scheduler::Slot, sys::error_code>
 Scheduler::wait_for_slot(Async yield) {
-  sys::error_code ec;
-  Cancel cancel = yield.get_cancel();
-  auto slot = wait_for_slot(cancel, yield.asio_yield()[ec]);
-  if (yield.is_cancelled())
-    throw Async::Cancelled();
-  if (ec)
-    return std::unexpected(ec);
-  return slot;
-}
-
-inline Scheduler::Slot Scheduler::wait_for_slot(Cancel &cancel,
-                                                asio::yield_context yield) {
   while (_slots.size() >= _max_running_jobs) {
+    if (yield.is_cancelled())
+      throw Async::Cancelled();
+
     Waiter waiter(_exec);
 
     _waiters.push_back(waiter);
 
-    sys::error_code ec;
-
-    {
-      auto slot = cancel.connect(
-          [&] { waiter.cv.notify(asio::error::operation_aborted); });
-
-      waiter.cv.wait(yield[ec]);
-    }
-
-    if (cancel)
-      ec = asio::error::operation_aborted;
+    // Cancelling `yield` wakes us up, but must not throw before `waiter`
+    // is unlinked.
+    auto result = waiter.cv.wait(yield.get_cancel(), yield.suppress_cancel());
 
     if (!waiter.is_linked()) {
       // `this` scheduler has been destroyed
-      if (!ec)
-        ec = asio::error::operation_aborted;
-    } else {
-      _waiters.erase(_waiters.iterator_to(waiter));
+      if (yield.is_cancelled())
+        throw Async::Cancelled();
+      return std::unexpected(asio::error::operation_aborted);
     }
 
-    if (ec) {
-      return or_throw(yield, ec, Slot());
-    }
+    _waiters.erase(_waiters.iterator_to(waiter));
+
+    if (yield.is_cancelled())
+      throw Async::Cancelled();
+    if (!result)
+      return std::unexpected(result.error());
   }
 
   Slot slot(this);
