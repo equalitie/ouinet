@@ -64,10 +64,11 @@ public:
   std::expected<std::set<udp::endpoint>, sys::error_code>
   tracker_get_peers(NodeID infohash, Async) override;
 
-  boost::optional<BencodedValue> immutable_get(NodeID key, Cancel &,
-                                               asio::yield_context);
+  std::expected<BencodedValue, sys::error_code> immutable_get(NodeID key,
+                                                              Async);
 
-  void mutable_put(const MutableDataItem &, Cancel &, asio::yield_context);
+  std::expected<void, sys::error_code> mutable_put(const MutableDataItem &,
+                                                   Async);
 
   /*
    * TODO:
@@ -77,9 +78,9 @@ public:
    * when to keep searching in the hopes of finding a more recent entry.
    * The current version is a quick-and-dirty good-enough-for-now.
    */
-  boost::optional<MutableDataItem>
+  std::expected<MutableDataItem, sys::error_code>
   mutable_get(const sign::PublicKey &public_key, boost::string_view salt,
-              Cancel &, asio::yield_context);
+              Async);
 
   AsioExecutor get_executor() override { return _exec; }
 

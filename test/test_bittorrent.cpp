@@ -207,7 +207,8 @@ BOOST_AUTO_TEST_CASE(
         auto item = mutable_data(value.str(), salt.str(), skey);
 
         // auto start = Clock::now();
-        dht.data_put_mutable(item, cancel, yield[ec]);
+        auto put_result = dht.data_put_mutable(item, Async(yield, cancel));
+        ec = put_result ? sys::error_code() : put_result.error();
         // cerr << "Putting data " << value.str()
         //      << " took " << seconds(Clock::now() - start) << "s"
         //      << endl;
@@ -217,8 +218,12 @@ BOOST_AUTO_TEST_CASE(
           return;
 
         // start = Clock::now();
-        auto opt_data =
-            dht.data_get_mutable(pkey, salt.str(), cancel, yield[ec]);
+        auto get_result =
+            dht.data_get_mutable(pkey, salt.str(), Async(yield, cancel));
+        boost::optional<MutableDataItem> opt_data;
+        ec = get_result ? sys::error_code() : get_result.error();
+        if (get_result)
+          opt_data = std::move(*get_result);
         // cerr << "Getting data " << value.str()
         //      << " took " << seconds(Clock::now() - start) << "s"
         //      << endl;
