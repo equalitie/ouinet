@@ -17,10 +17,10 @@ windows / build:
       $CONTAINER_ARGS
   artifacts:
     paths:
-      - $BUILD_PATH/client.exe
-      - $BUILD_PATH/injector.exe
-      - $BUILD_PATH/i2pd.exe
-      - $BUILD_PATH/lib*.dll*
+      - $BUILD_PATH/windows/client.exe
+      - $BUILD_PATH/windows/injector.exe
+      - $BUILD_PATH/windows/i2pd.exe
+      - $BUILD_PATH/windows/lib*.dll*
     expire_in: 6h
   rules:
     - !reference [.optional_job, rules]
