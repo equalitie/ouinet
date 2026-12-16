@@ -10,16 +10,17 @@ windows / build:
     - >
       ./docker/linux.sh
       --target-os $TARGET_OS
-      --artifact-dir windows
+      --artifact-dir $BUILD_PATH
       --cmake-build-type $CMAKE_BUILD_TYPE
       --with-ouisync
       --with-i2pd
       $CONTAINER_ARGS
   artifacts:
     paths:
-      - $BUILD_PATH/$TARGET_OS/client.exe
-      - $BUILD_PATH/$TARGET_OS/injector.exe
-      - $BUILD_PATH/$TARGET_OS/lib*.dll*
+      - $BUILD_PATH/windows/client.exe
+      - $BUILD_PATH/windows/injector.exe
+      - $BUILD_PATH/windows/i2pd.exe
+      - $BUILD_PATH/windows/lib*.dll*
     expire_in: 6h
   rules:
     - !reference [.optional_job, rules]

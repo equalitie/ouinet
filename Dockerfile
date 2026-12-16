@@ -62,8 +62,10 @@ FROM debian:trixie-slim
 #         | (while read l; do dpkg -S $l; done) | cut -f1 -d: | sort -u
 #
 ARG OUINET_DEBUG=no
+ARG WITH_I2PD=ON
 # This will also be used by the wrapper script.
 ENV OUINET_DEBUG=$OUINET_DEBUG
+ENV WITH_I2PD="$WITH_I2PD"
 RUN apt-get update && apt-get install -y \
     libc6 \
     libgcc1 \
@@ -92,6 +94,10 @@ COPY --from=builder \
  /opt/ouinet/test/bt_* /opt/ouinet/test/test_* \
  /usr/local/src/ouinet/scripts/ping-swarm \
  utils/
+RUN --mount=from=builder,target=/builder,ro \
+if [ $WITH_I2PD = "ON" ]; then \
+    cp -a /builder/opt/ouinet/i2pd utils/; \
+fi
 # This ensures that we use the desired Docker-specific files.
 RUN echo "$OUINET_DOCKER_VERSION"
 COPY --from=builder /usr/local/src/ouinet/scripts/ouinet-wrapper.sh ouinet
