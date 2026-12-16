@@ -9,6 +9,7 @@
 #include "http_sign.h"
 #include "logger.h"
 #include "signed_head.h"
+#include <boost/asio/as_tuple.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/read_until.hpp>
 #include <boost/beast/http/read.hpp>
@@ -71,13 +72,10 @@ struct SigEntry {
   [[nodiscard]]
   static std::expected<boost::optional<SigEntry>, sys::error_code>
   parse(Stream &in, parse_buffer &buf, Async yield) {
-    // Note: using asio_yield here because I'm not sure whether the `eof` error
-    // code may happen while still receiving data.
-    sys::error_code ec;
-    auto line_len = asio::async_read_until(in, asio::dynamic_buffer(buf), '\n',
-                                           yield.asio_yield()[ec]);
-    if (yield.is_cancelled())
-      throw Async::Cancelled();
+    // Note: using `as_tuple` here because I'm not sure whether the `eof`
+    // error code may happen while still receiving data.
+    auto [ec, line_len] = asio::async_read_until(in, asio::dynamic_buffer(buf),
+                                                 '\n', asio::as_tuple(yield));
     if (ec == asio::error::eof)
       ec = {};
     if (ec)
@@ -288,11 +286,8 @@ private:
       body_buffer.resize(*block_size);
     }
 
-    sys::error_code ec;
-    auto len = asio::async_read(bodyf, asio::buffer(body_buffer),
-                                yield.asio_yield()[ec]);
-    if (yield.is_cancelled())
-      throw Async::Cancelled();
+    auto [ec, len] = asio::async_read(bodyf, asio::buffer(body_buffer),
+                                      asio::as_tuple(yield));
     if (ec == asio::error::eof)
       ec = {};
     if (ec)
