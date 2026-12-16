@@ -15,6 +15,7 @@
 #include "bittorrent/dht_node.h"
 #undef private
 
+#include "async_sleep.h"
 #include "bittorrent/dht_storage.h"
 #include "bittorrent/mainline_dht.h"
 #include "bittorrent/node_id.h"
@@ -24,6 +25,7 @@
 #include "ouiservice/ouisync/socket.h"
 #include "util/debug.h"
 #include "util/hash.h"
+#include "util/wait_condition.h"
 
 #include "util/async_test.h"
 #include "util/dht.h"
@@ -156,6 +158,61 @@ BOOST_AUTO_TEST_CASE(test_local) {
       BOOST_REQUIRE_EQUAL_COLLECTIONS(actual.begin(), actual.end(),
                                       expected.begin(), expected.end());
     }
+  });
+}
+
+// Cancel tracker operations at various points. They must throw
+// `Async::Cancelled`, and must not return before the coroutines they spawn
+// finish, because those reference their locals. (A violation of the latter
+// rarely crashes, so this needs a build with `WITH_ASAN` to catch reliably.)
+BOOST_AUTO_TEST_CASE(test_tracker_cancel) {
+  async_test([](Async yield) {
+    auto nodes = spawn_dht_nodes(8, yield);
+
+    NodeID infohash = util::sha1_digest("hello cancel");
+
+    auto announce = [&](size_t i, Async yield) {
+      return nodes[i % nodes.size()]->tracker_announce(infohash, std::nullopt,
+                                                       yield);
+    };
+
+    auto get_peers = [&](size_t i, Async yield) {
+      return nodes[i % nodes.size()]->tracker_get_peers(infohash, yield);
+    };
+
+    // How long the uncancelled operations take.
+    auto start = steady_clock::now();
+    unwrap(announce(0, yield));
+    unwrap(get_peers(1, yield));
+    auto full = steady_clock::now() - start;
+
+    const size_t steps = 40;
+    size_t cancelled = 0;
+
+    for (size_t i = 0; i < steps; ++i) {
+      WaitCondition wc(yield.get_executor());
+      auto y = yield;
+
+      y.spawn([&, i, lock = wc.lock()](Async yield) {
+        try {
+          std::ignore = announce(i, yield);
+          std::ignore = get_peers(i + 1, yield);
+        } catch (const Async::Cancelled &) {
+          ++cancelled;
+        }
+      });
+
+      async_sleep(full * i / steps, yield);
+      y.cancel();
+
+      unwrap(wc.wait(yield.suppress_cancel()));
+    }
+
+    BOOST_TEST_MESSAGE("cancelled " << cancelled << " out of " << steps);
+    BOOST_CHECK_GT(cancelled, 0);
+
+    // Anything still running now would use freed memory.
+    nodes.clear();
   });
 }
 
