@@ -21,25 +21,25 @@ public:
 
   AsyncJob(AsyncJob &&other)
       : _ex(std::move(other._ex)), _result(std::move(other._result)),
-        _cancel_signal(other._cancel_signal), _self(other._self),
+        _job_yield(other._job_yield), _self(other._self),
         _on_finish_sig(std::move(other._on_finish_sig)) {
     if (_self) {
       *_self = this;
     }
 
-    other._cancel_signal = nullptr;
+    other._job_yield = nullptr;
     other._self = nullptr;
   }
 
   AsyncJob &operator=(AsyncJob &&other) {
     _result = std::move(other._result);
-    _cancel_signal = other._cancel_signal;
+    _job_yield = other._job_yield;
     _on_finish_sig = std::move(other._on_finish_sig);
 
     _self = other._self;
     if (_self)
       *_self = this;
-    other._cancel_signal = nullptr;
+    other._job_yield = nullptr;
     other._self = nullptr;
 
     return *this;
@@ -51,41 +51,38 @@ public:
       return;
 
     AsyncJob *s = this;
-    task::spawn_detached(
-        _ex, [s, job = std::move(job)](asio::yield_context yield) {
-          AsyncJob *self = s;
+    spawn_detached(_ex, [s, job = std::move(job)](Async yield) {
+      AsyncJob *self = s;
 
-          Cancel cancel;
+      self->_self = &self;
+      self->_job_yield = &yield;
 
-          self->_self = &self;
-          self->_cancel_signal = &cancel;
+      std::optional<Result> result;
 
-          std::optional<Result> result;
+      try {
+        result = job(yield);
+      } catch (Async::Cancelled const &) {
+        result = std::unexpected(asio::error::operation_aborted);
+      }
 
-          try {
-            result = job(Async(yield, cancel));
-          } catch (Async::Cancelled const &) {
-            result = std::unexpected(asio::error::operation_aborted);
-          }
+      if (!self)
+        return;
 
-          if (!self)
-            return;
+      self->_self = nullptr;
+      self->_job_yield = nullptr;
 
-          self->_self = nullptr;
-          self->_cancel_signal = nullptr;
+      self->_result = std::move(*result);
 
-          self->_result = std::move(*result);
-
-          auto on_finish_sig = std::move(self->_on_finish_sig);
-          on_finish_sig();
-        });
+      auto on_finish_sig = std::move(self->_on_finish_sig);
+      on_finish_sig();
+    });
   }
 
   ~AsyncJob() {
     if (_self)
       *_self = nullptr;
-    if (_cancel_signal)
-      (*_cancel_signal)();
+    if (_job_yield)
+      _job_yield->cancel();
   }
 
   bool was_started() const { return is_running() || has_result(); }
@@ -129,8 +126,8 @@ public:
       return;
 
     std::optional<Cancel::Connection> cancelled;
-    if (_cancel_signal) {
-      cancelled = _cancel_signal->connect([&] { yield.cancel(); });
+    if (_job_yield) {
+      cancelled = _job_yield->cancel_slot([&] { yield.cancel(); });
     }
 
     ConditionVariable cv(_ex);
@@ -140,16 +137,17 @@ public:
   }
 
   void cancel() {
-    if (_cancel_signal) {
-      (*_cancel_signal)();
-      _cancel_signal = nullptr;
+    if (_job_yield) {
+      _job_yield->cancel();
+      _job_yield = nullptr;
     }
   }
 
 private:
   AsioExecutor _ex;
   std::optional<Result> _result;
-  Cancel *_cancel_signal = nullptr;
+  // The `Async` of the running job, for cancelling it.
+  Async *_job_yield = nullptr;
   AsyncJob **_self = nullptr;
   Cancel _on_finish_sig;
 };
