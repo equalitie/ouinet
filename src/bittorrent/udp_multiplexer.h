@@ -25,14 +25,18 @@ constexpr auto tx_limit = static_cast<float>(500 * 1000) / 8;
 
 class RateLimiter {
 public:
-  RateLimiter(const AsioExecutor &, RateCounter &, uint32_t limit, Cancel);
-  inline void maintain_max_rate_bytes_per_sec(asio::yield_context);
+  RateLimiter(const AsioExecutor &, RateCounter &, uint32_t limit);
+
+  // Waits until the rate measured by the counter is back within the limit.
+  // Throws `Async::Cancelled` if `yield` gets cancelled.
+  [[nodiscard]]
+  inline std::expected<void, sys::error_code>
+  maintain_max_rate_bytes_per_sec(Async yield);
 
 private:
   RateCounter &_counter;
   asio::steady_timer _timer;
   uint32_t _limit;
-  Cancel _cancel;
 };
 
 class UdpMultiplexer {
@@ -103,10 +107,8 @@ private:
 inline UdpMultiplexer::UdpMultiplexer(asio_utp::udp_multiplexer &&s,
                                       const uint32_t rx_limit = 0)
     : _socket(std::move(s)), _send_queue_nonempty(_socket.get_executor()),
-      _tx_rate_limiter(_socket.get_executor(), _rc_tx, tx_limit,
-                       _terminate_signal),
-      _rx_rate_limiter(_socket.get_executor(), _rc_rx, rx_limit,
-                       _terminate_signal) {
+      _tx_rate_limiter(_socket.get_executor(), _rc_tx, tx_limit),
+      _rx_rate_limiter(_socket.get_executor(), _rc_rx, rx_limit) {
   assert(_socket.is_open());
 
   LOG_INFO("BT is operating on endpoint: UDP:", _socket.local_endpoint());
@@ -149,38 +151,37 @@ inline UdpMultiplexer::UdpMultiplexer(asio_utp::udp_multiplexer &&s,
     });
 #endif
 
-  // Wait for messages from Ouinet DHT code, then send them over UDP to peers.
-  task::spawn_detached(get_executor(), [this](asio::yield_context yield) {
-    Cancel cancel(_terminate_signal);
+  // The loops below run until `_terminate_signal` fires (in the destructor).
+  // From then on, every operation started with `yield` throws
+  // `Async::Cancelled` as soon as it completes, so they never touch `this`
+  // after it's destroyed.
 
-    auto terminated = cancel.connect([&] { _send_queue_nonempty.notify(); });
+  // Wait for messages from Ouinet DHT code, then send them over UDP to peers.
+  task::spawn_detached(get_executor(), [this](asio::yield_context y) {
+    Async yield(y, Cancel(_terminate_signal));
 
     while (true) {
-      if (terminated) {
-        break;
-      }
-
       if (_send_queue.empty()) {
-        sys::error_code ec;
-        _send_queue_nonempty.wait(yield[ec]);
+        std::ignore = _send_queue_nonempty.wait(yield);
         continue;
       }
 
       auto entry = _send_queue.begin();
 
+      auto result =
+          _socket.async_send_to(buffer(entry->message), entry->to, yield);
+
       sys::error_code ec;
 
-      _socket.async_send_to(buffer(entry->message), entry->to, yield[ec]);
-
-      if (terminated)
-        break;
-
-      if (!ec) {
+      if (result) {
         sent += entry->message.size();
         _rc_tx.update(entry->message.size());
-        _tx_rate_limiter.maintain_max_rate_bytes_per_sec(yield[ec]);
-        if (ec || terminated)
+        if (auto r = _tx_rate_limiter.maintain_max_rate_bytes_per_sec(yield);
+            !r) {
           break;
+        }
+      } else {
+        ec = result.error();
       }
 
       *entry->return_ec = ec;
@@ -190,8 +191,8 @@ inline UdpMultiplexer::UdpMultiplexer(asio_utp::udp_multiplexer &&s,
   });
 
   // Receive UDP packets from peers, then send them to Ouinet DHT code.
-  task::spawn_detached(get_executor(), [this](asio::yield_context yield) {
-    auto terminated = _terminate_signal.connect([] {});
+  task::spawn_detached(get_executor(), [this](asio::yield_context y) {
+    Async yield(y, Cancel(_terminate_signal));
 
     std::vector<uint8_t> buf;
     udp::endpoint from;
@@ -199,21 +200,24 @@ inline UdpMultiplexer::UdpMultiplexer(asio_utp::udp_multiplexer &&s,
     buf.resize(65536);
 
     while (true) {
-      sys::error_code ec;
+      auto size = _socket.async_receive_from(asio::buffer(buf), from, yield);
 
-      size_t size =
-          _socket.async_receive_from(asio::buffer(buf), from, yield[ec]);
-      if (terminated)
-        return;
+      if (!size) {
+        // Errors on UDP sockets are not fatal (e.g., ICMP port unreachable
+        // replies to a previous datagram), so just keep receiving.
+        continue;
+      }
 
-      _rc_rx.update(size);
-      recv += size;
-      _rx_rate_limiter.maintain_max_rate_bytes_per_sec(yield[ec]);
-      if (ec || terminated)
+      _rc_rx.update(*size);
+      recv += *size;
+      if (auto r = _rx_rate_limiter.maintain_max_rate_bytes_per_sec(yield);
+          !r) {
         return;
+      }
 
       for (auto &entry : std::move(_receive_queue)) {
-        entry.handler(ec, boost::string_view((char *)&buf[0], size), from);
+        entry.handler(sys::error_code(),
+                      boost::string_view((char *)&buf[0], *size), from);
       }
     }
   });
@@ -301,27 +305,25 @@ inline AsioExecutor UdpMultiplexer::get_executor() {
 }
 
 inline RateLimiter::RateLimiter(const AsioExecutor &executor,
-                                RateCounter &counter, const uint32_t limit,
-                                Cancel cancel)
-    : _counter(counter), _timer(executor), _limit(limit), _cancel(cancel) {}
+                                RateCounter &counter, const uint32_t limit)
+    : _counter(counter), _timer(executor), _limit(limit) {}
 
-inline void
-RateLimiter::maintain_max_rate_bytes_per_sec(asio::yield_context yield) {
-  auto terminated = _cancel.connect([&] { _timer.cancel(); });
-  if (terminated)
-    return;
+inline std::expected<void, sys::error_code>
+RateLimiter::maintain_max_rate_bytes_per_sec(Async yield) {
+  if (yield.is_cancelled())
+    throw Async::Cancelled();
 
   const auto current_rate = _counter.rate();
   const auto max_rate = static_cast<float>(_limit);
   if (max_rate == 0 || current_rate <= max_rate)
-    return;
+    return {};
 
   const float delay_sec = current_rate / max_rate - 1;
   const auto delay =
       std::chrono::milliseconds(static_cast<int>(delay_sec * 1000));
 
   _timer.expires_after(delay);
-  _timer.async_wait(yield);
+  return _timer.async_wait(yield);
 }
 
 } // namespace bittorrent
