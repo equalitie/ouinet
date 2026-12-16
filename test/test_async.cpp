@@ -6,8 +6,10 @@
 #include "util/async.h"
 #include "util/wait_condition.h"
 #include <boost/asio/any_completion_handler.hpp>
+#include <boost/asio/as_tuple.hpp>
 #include <boost/asio/associated_cancellation_slot.hpp>
 #include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/spawn.hpp>
 #include <boost/asio/steady_timer.hpp>
 
@@ -342,5 +344,84 @@ BOOST_AUTO_TEST_CASE(associated_cancellation_slot) {
     y1.cancel();
     BOOST_REQUIRE(fired1);
     BOOST_CHECK(*fired1 == asio::cancellation_type::total);
+  });
+}
+
+// Adapters which turn the handler signature into one with a single non-error
+// argument, for operations that produce a value even when they fail.
+using IntChannel = asio::experimental::channel<void(sys::error_code, int)>;
+
+BOOST_AUTO_TEST_CASE(adapters_static_return_types) {
+  using Receive = decltype(std::declval<IntChannel &>().async_receive(
+      asio::as_tuple(std::declval<Async>())));
+  check_same<Receive, std::tuple<sys::error_code, int>>();
+
+  using ReceiveRedirect =
+      decltype(std::declval<IntChannel &>().async_receive(asio::redirect_error(
+          std::declval<Async>(), std::declval<sys::error_code &>())));
+  check_same<ReceiveRedirect, int>();
+
+  BOOST_CHECK(true);
+}
+
+BOOST_AUTO_TEST_CASE(as_tuple_returns_value_and_error) {
+  async_test([](Async yield) {
+    IntChannel channel(yield.get_executor(), 2);
+    BOOST_REQUIRE(channel.try_send(sys::error_code(), 1));
+    BOOST_REQUIRE(channel.try_send(asio::error::eof, 42));
+
+    auto [ec1, v1] = channel.async_receive(asio::as_tuple(yield));
+    BOOST_CHECK(!ec1);
+    BOOST_CHECK_EQUAL(v1, 1);
+
+    auto [ec2, v2] = channel.async_receive(asio::as_tuple(yield));
+    BOOST_CHECK_EQUAL(ec2, asio::error::eof);
+    BOOST_CHECK_EQUAL(v2, 42);
+  });
+}
+
+BOOST_AUTO_TEST_CASE(redirect_error_returns_value_and_error) {
+  async_test([](Async yield) {
+    IntChannel channel(yield.get_executor(), 1);
+    BOOST_REQUIRE(channel.try_send(asio::error::eof, 42));
+
+    sys::error_code ec;
+    int v = channel.async_receive(asio::redirect_error(yield, ec));
+    BOOST_CHECK_EQUAL(ec, asio::error::eof);
+    BOOST_CHECK_EQUAL(v, 42);
+  });
+}
+
+// The value is discarded and `Async::Cancelled` thrown if `Async` was
+// cancelled, even if the operation completed.
+BOOST_AUTO_TEST_CASE(as_tuple_cancelled_throws) {
+  async_test([](Async yield) {
+    IntChannel channel(yield.get_executor(), 1);
+    BOOST_REQUIRE(channel.try_send(asio::error::eof, 42));
+
+    auto y = yield;
+    y.cancel();
+    BOOST_CHECK_THROW(std::ignore = channel.async_receive(asio::as_tuple(y)),
+                      Async::Cancelled);
+  });
+}
+
+// The per-operation cancellation slot is passed through the adapters.
+BOOST_AUTO_TEST_CASE(per_operation_cancel_as_tuple) {
+  async_test([](Async yield) {
+    IntChannel channel(yield.get_executor());
+    check_cancels(yield, [&](Async yield) {
+      std::ignore = channel.async_receive(asio::as_tuple(yield));
+    });
+  });
+}
+
+BOOST_AUTO_TEST_CASE(per_operation_cancel_redirect_error) {
+  async_test([](Async yield) {
+    IntChannel channel(yield.get_executor());
+    check_cancels(yield, [&](Async yield) {
+      sys::error_code ec;
+      std::ignore = channel.async_receive(asio::redirect_error(yield, ec));
+    });
   });
 }

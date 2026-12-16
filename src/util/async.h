@@ -32,10 +32,20 @@ namespace ouinet {
 // they run to completion and then `Async::Cancelled` is thrown.
 //
 // Finally, `Async` does not support the `operator[]` for returning errors.
-// Instead, async operations using `Async` return `std::expected` with the
-// exception that operations with handler signatures `void()` or
-// `void(sys::error_code)` will return `void` and `sys::error_code`
-// respectively.
+// Instead, the return type depends on the handler signature:
+//
+//   void()                  -> void
+//   void(error_code)        -> std::expected<void, error_code>
+//   void(error_code, T)     -> std::expected<T, error_code>
+//   void(T), T not an error -> T
+//
+// The last one lets adapters be used for operations which produce a value
+// even when they fail (e.g., the bytes read before `eof`):
+//
+//   auto [ec, n] = asio::async_read(s, buf, asio::as_tuple(yield));
+//
+//   sys::error_code ec;
+//   auto n = asio::async_read(s, buf, asio::redirect_error(yield, ec));
 class Async {
 public:
   class Cancelled : public std::exception {
@@ -243,6 +253,14 @@ template <IsEc E> struct ReturnType<void(E)> {
 template <IsEc E, class T> struct ReturnType<void(E, T)> {
   using type = std::expected<T, boost::system::error_code>;
 };
+// A single non-error argument is returned as is. Lets adapters such as
+// `asio::as_tuple(yield)` and `asio::redirect_error(yield, ec)` be used with
+// `Async`, for operations that produce a value even when they fail.
+template <class T>
+  requires(!IsEc<T>)
+struct ReturnType<void(T)> {
+  using type = T;
+};
 
 // Note: in the non `void()` cases we still call the asio handler with
 // first arg being `error_code` to instruct asio that it shouldn't
@@ -258,6 +276,11 @@ template <IsEc E> struct ChangeSig<void(E)> {
 template <IsEc E, typename T> struct ChangeSig<void(E, T)> {
   using type = void(boost::system::error_code,
                     std::expected<T, boost::system::error_code>);
+};
+template <typename T>
+  requires(!IsEc<T>)
+struct ChangeSig<void(T)> {
+  using type = void(T);
 };
 
 template <typename Handler, typename Sig> struct Wrap;
@@ -319,6 +342,24 @@ struct Wrap<Handler, void(E, T)> {
       handler(boost::system::error_code{}, std::unexpected(ec));
     }
   }
+
+  executor_type get_executor() const { return handler.get_executor(); }
+
+  cancellation_slot_type get_cancellation_slot() const noexcept { return slot; }
+};
+
+template <typename Handler, typename T>
+  requires(!IsEc<T>)
+struct Wrap<Handler, void(T)> {
+  using executor_type = asio::associated_executor_t<Handler>;
+  using cancellation_slot_type = asio::cancellation_slot;
+
+  Handler handler;
+  // Slot of the per-operation signal created in
+  // `async_result<ouinet::Async>::async_initiate_impl`.
+  asio::cancellation_slot slot;
+
+  void operator()(T arg) { handler(std::move(arg)); }
 
   executor_type get_executor() const { return handler.get_executor(); }
 
