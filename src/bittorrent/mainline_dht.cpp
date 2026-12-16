@@ -425,7 +425,13 @@ DhtNode::tracker_announce(NodeID infohash, std::optional<int> port,
       }
     });
   }
-  wc.wait(yield);
+  // Wait for the coroutines even if `yield` gets cancelled, because they
+  // reference locals. They are children of `yield`, so they get cancelled
+  // with it.
+  std::ignore = wc.wait(yield.suppress_cancel());
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
 
   if (success) {
     return std::move(peers);
@@ -2351,7 +2357,13 @@ MainlineDht::tracker_announce(NodeID infohash, std::optional<int> port,
     });
   }
 
-  wc.wait(yield);
+  // Wait for the coroutines even if `yield` gets cancelled, because they
+  // reference locals. They are children of `yield`, so they get cancelled
+  // with it.
+  std::ignore = wc.wait(yield.suppress_cancel());
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
 
   return output;
 }
@@ -2387,7 +2399,13 @@ MainlineDht::tracker_get_peers(NodeID infohash, Async yield) {
     });
   }
 
-  wc.wait(yield);
+  // Wait for the coroutines even if `yield` gets cancelled, because they
+  // reference locals. They are children of `yield`, so they get cancelled
+  // with it.
+  std::ignore = wc.wait(yield.suppress_cancel());
+  if (yield.is_cancelled()) {
+    throw Async::Cancelled();
+  }
 
   return output;
 }
