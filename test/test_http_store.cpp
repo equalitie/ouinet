@@ -185,9 +185,9 @@ static const array<string, 4> rs_chunk_ext{
 static void run_spawned(std::function<void(Async)> f) {
   asio::io_context ctx;
 
-  task::spawn_detached(ctx.get_executor(), [f = std::move(f)](auto yield) {
+  spawn_detached(ctx.get_executor(), [f = std::move(f)](Async yield) {
     try {
-      f(Async(yield));
+      f(yield);
     } catch (const std::exception &e) {
       BOOST_ERROR(string("Test ended with exception: ") + e.what());
     }

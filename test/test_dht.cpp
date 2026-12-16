@@ -62,8 +62,7 @@ void init_without_bootstrapping(asio::any_io_executor exec, DhtNode &dht_node) {
     dht_node._next_transaction_id = 1;
   });
 
-  task::spawn_detached(
-      exec, [&](auto yield) { dht_node.receive_loop(Async(yield)); });
+  spawn_detached(exec, [&](Async yield) { dht_node.receive_loop(yield); });
 }
 
 void do_bootstrap(asio::any_io_executor exec, DhtNode &dht_node) {

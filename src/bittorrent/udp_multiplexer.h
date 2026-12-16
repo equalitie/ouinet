@@ -157,9 +157,7 @@ inline UdpMultiplexer::UdpMultiplexer(asio_utp::udp_multiplexer &&s,
   // after it's destroyed.
 
   // Wait for messages from Ouinet DHT code, then send them over UDP to peers.
-  task::spawn_detached(get_executor(), [this](asio::yield_context y) {
-    Async yield(y, Cancel(_terminate_signal));
-
+  spawn_detached(get_executor(), _terminate_signal, [this](Async yield) {
     while (true) {
       if (_send_queue.empty()) {
         std::ignore = _send_queue_nonempty.wait(yield);
@@ -191,9 +189,7 @@ inline UdpMultiplexer::UdpMultiplexer(asio_utp::udp_multiplexer &&s,
   });
 
   // Receive UDP packets from peers, then send them to Ouinet DHT code.
-  task::spawn_detached(get_executor(), [this](asio::yield_context y) {
-    Async yield(y, Cancel(_terminate_signal));
-
+  spawn_detached(get_executor(), _terminate_signal, [this](Async yield) {
     std::vector<uint8_t> buf;
     udp::endpoint from;
 

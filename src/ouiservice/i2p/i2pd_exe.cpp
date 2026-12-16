@@ -92,38 +92,36 @@ struct I2pd::InnerExe : I2pd::InnerBase {
   }
 
   void start_reading_pipe(asio::readable_pipe &pipe, const char *tag) {
-    task::spawn_detached(
-        _process.get_executor(),
-        [this, &pipe, tag, cancel = _cancel](asio::yield_context y_) mutable {
-          Async yield(y_, cancel);
+    spawn_detached(_process.get_executor(), _cancel,
+                   [this, &pipe, tag](Async yield) mutable {
+                     auto slot = yield.cancel_slot([&] {
+                       if (pipe.is_open())
+                         pipe.close();
+                     });
 
-          auto slot = cancel.connect([&] {
-            if (pipe.is_open())
-              pipe.close();
-          });
+                     asio::streambuf buffer;
+                     std::string output;
+                     std::string line;
 
-          asio::streambuf buffer;
-          std::string output;
-          std::string line;
+                     auto log_trace = _trace.tag(tag);
 
-          auto log_trace = _trace.tag(tag);
+                     while (true) {
+                       auto size_r =
+                           asio::async_read_until(pipe, buffer, '\n', yield);
 
-          while (true) {
-            auto size_r = asio::async_read_until(pipe, buffer, '\n', yield);
+                       if (!size_r.has_value()) {
+                         LOG_DEBUG(_trace, " ", size_r.error().message());
+                         print_tail();
+                         break;
+                       }
 
-            if (!size_r.has_value()) {
-              LOG_DEBUG(_trace, " ", size_r.error().message());
-              print_tail();
-              break;
-            }
+                       std::istream is(&buffer);
+                       std::string line;
+                       std::getline(is, line);
 
-            std::istream is(&buffer);
-            std::string line;
-            std::getline(is, line);
-
-            process_line(log_trace, std::move(line));
-          }
-        });
+                       process_line(log_trace, std::move(line));
+                     }
+                   });
   }
 
   void process_line(const Trace &trace, std::string line) {

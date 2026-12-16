@@ -273,7 +273,7 @@ void spawn_detached(
   task::spawn_detached(
       exec,
       detail::make_coroutine(std::forward<Function>(func), Cancel(), Trace()),
-      std::move(location));
+      {}, std::move(location));
 }
 
 } // namespace ouinet

@@ -149,10 +149,8 @@ struct I2pAnnouncer::State {
 
 I2pAnnouncer::I2pAnnouncer(std::shared_ptr<I2pTrackerClient> tracker)
     : _state(std::make_shared<State>(std::move(tracker))) {
-  task::spawn_detached(
-      _state->get_executor(), [state = _state](asio::yield_context yield) {
-        state->loop(Async(yield, state->cancel, Trace("I2pAnnouncer")));
-      });
+  spawn_detached(_state->get_executor(), _state->cancel, Trace("I2pAnnouncer"),
+                 [state = _state](Async yield) { state->loop(yield); });
 }
 
 bool I2pAnnouncer::add(const NodeID &infohash) { return _state->add(infohash); }

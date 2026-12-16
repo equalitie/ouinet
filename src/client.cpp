@@ -2537,9 +2537,8 @@ void Client::State::start_ouinet() {
                    });
   }
 
-  task::spawn_detached(_ctx, [this](asio::yield_context y) {
-    create_udp_sockets(Async(y, _shutdown_signal, _trace));
-  });
+  spawn_detached(_ctx.get_executor(), _shutdown_signal, _trace,
+                 [this](Async yield) { create_udp_sockets(yield); });
 
   task::spawn_detached(_ctx, [this, self = shared_from_this(),
                               acceptor = std::move(proxy_acceptor)](

@@ -161,15 +161,11 @@ struct OuisyncSocket::State {
 
 OuisyncSocket::OuisyncSocket(std::shared_ptr<State> state, Trace trace)
     : _state(std::move(state)) {
-  task::spawn_detached(get_executor(),
-                       [state = _state, trace](asio::yield_context y) {
-                         state->send_loop(Async(y, trace));
-                       });
+  spawn_detached(get_executor(), trace,
+                 [state = _state](Async yield) { state->send_loop(yield); });
 
-  task::spawn_detached(get_executor(),
-                       [state = _state, trace](asio::yield_context y) {
-                         state->recv_loop(Async(y, trace));
-                       });
+  spawn_detached(get_executor(), trace,
+                 [state = _state](Async yield) { state->recv_loop(yield); });
 }
 
 OuisyncSocket::~OuisyncSocket() {
@@ -184,9 +180,8 @@ OuisyncSocket::~OuisyncSocket() {
   auto ex = get_executor();
 
   // Close in the background, ignoring errors
-  task::spawn_detached(std::move(ex), [state = std::move(_state)](
-                                          asio::yield_context yield) mutable {
-    state->close(Async(yield));
+  spawn_detached(ex, [state = std::move(_state)](Async yield) mutable {
+    state->close(yield);
   });
 }
 

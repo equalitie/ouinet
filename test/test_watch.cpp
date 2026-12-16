@@ -16,14 +16,13 @@ template <class F> void run(F f) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(ctx.get_executor(),
-                       [f = std::move(f)](asio::yield_context yield) {
-                         try {
-                           f(Async(yield, {}, {}));
-                         } catch (const std::exception &e) {
-                           BOOST_FAIL("Exception " << e.what());
-                         }
-                       });
+  spawn_detached(ctx.get_executor(), [f = std::move(f)](Async yield) {
+    try {
+      f(yield);
+    } catch (const std::exception &e) {
+      BOOST_FAIL("Exception " << e.what());
+    }
+  });
 
   ctx.run();
 }

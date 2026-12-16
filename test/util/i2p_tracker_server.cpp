@@ -168,11 +168,8 @@ I2pTrackerServer::start(asio::ip::tcp::endpoint sam_endpoint, Async yield) {
   auto impl = std::make_shared<Impl>(std::move(*session));
   auto trace = yield.trace().tag("tracker");
 
-  task::spawn_detached(
-      yield.get_executor(),
-      [impl, trace](asio::yield_context y) {
-        Async yield(y, impl->cancel, trace);
-
+  spawn_detached(
+      yield.get_executor(), impl->cancel, trace, [impl, trace](Async yield) {
         while (!yield.is_cancelled()) {
           auto socket = impl->session.accept(yield);
 
@@ -187,8 +184,7 @@ I2pTrackerServer::start(asio::ip::tcp::endpoint sam_endpoint, Async yield) {
             impl->serve(std::move(socket), yield);
           });
         }
-      },
-      trace);
+      });
 
   return I2pTrackerServer(std::move(impl));
 }
