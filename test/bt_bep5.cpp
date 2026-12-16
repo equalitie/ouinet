@@ -9,7 +9,7 @@
 #include "../src/bittorrent/mainline_dht.h"
 #include "../src/constants.h"
 #include "../src/parse/number.h"
-#include "../src/task.h"
+#include "../src/util/async.h"
 #include "asio_utp/udp_multiplexer.hpp"
 #include "progress.h"
 #include <boost/optional.hpp>
@@ -74,20 +74,18 @@ void parse_args(const vector<string> &args, vector<asio::ip::address> *ifaddrs,
   }
 }
 
-void wait_for_ready(DhtNode &dht, asio::yield_context yield) {
+void wait_for_ready(DhtNode &dht, Async yield) {
   auto ex = dht.get_executor();
 
-  sys::error_code ec;
   Progress progress(ex, "Bootstrapping");
 
-  auto started = dht.start(Async(yield));
-  ec = started ? sys::error_code() : started.error();
+  auto result = dht.start(yield);
 
   asio::steady_timer timer(ex);
 
-  while (!ec && !dht.ready()) {
+  while (result && !dht.ready()) {
     timer.expires_after(chrono::milliseconds(200));
-    timer.async_wait(yield[ec]);
+    result = timer.async_wait(yield);
   }
 }
 
@@ -124,15 +122,13 @@ int main(int argc, const char **argv) {
 
   parse_args(args, &ifaddrs, &ping_cmd, &announce_cmd, &get_peers_cmd);
 
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     wait_for_ready(dht, yield);
 
     cerr << "Our WAN endpoint: " << dht.wan_endpoint() << "\n";
 
-    Cancel cancel;
-
     auto ep = resolve(udp::v4(), "router.bittorrent.com", "6881", dns_resolver,
-                      Async(yield));
+                      yield);
 
     if (!ep) {
       cerr << "Error resolve " << ep.error().message() << endl;
@@ -154,7 +150,7 @@ int main(int argc, const char **argv) {
         nc = NodeContact{my_id, *ep};
       }
 
-      auto ping = dht.send_ping(nc, Async(yield, cancel));
+      auto ping = dht.send_ping(nc, yield);
       ec = ping ? sys::error_code() : ping.error();
       BencodedMap initial_ping_reply =
           std::move(ping).value_or(decltype(ping)::value_type{});
@@ -177,8 +173,7 @@ int main(int argc, const char **argv) {
 
       auto peers = [&] {
         Progress p(ctx.get_executor(), "Announcing");
-        auto r =
-            dht.tracker_announce(infohash, std::nullopt, Async(yield, cancel));
+        auto r = dht.tracker_announce(infohash, std::nullopt, yield);
         ec = r ? sys::error_code() : r.error();
         return std::move(r).value_or(decltype(r)::value_type{});
       }();
@@ -196,7 +191,7 @@ int main(int argc, const char **argv) {
 
       auto peers = [&] {
         Progress p(ctx.get_executor(), "Getting peers");
-        auto r = dht.tracker_get_peers(infohash, Async(yield, cancel));
+        auto r = dht.tracker_get_peers(infohash, yield);
         ec = r ? sys::error_code() : r.error();
         auto ps = std::move(r).value_or(decltype(r)::value_type{});
         // Remove martian endpoints (cant't use `remove_if` on sets).
