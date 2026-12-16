@@ -35,10 +35,10 @@ BOOST_AUTO_TEST_CASE(test_scheduler) {
   unsigned run_count = 0;
 
   for (unsigned i = 0; i < 20; ++i) {
-    task::spawn_detached(exec, [&exec, &scheduler, &run_count](auto yield) {
+    spawn_detached(exec, [&exec, &scheduler, &run_count](Async yield) {
       asio::post(exec, yield);
 
-      auto slot = scheduler.wait_for_slot(Async(yield));
+      auto slot = scheduler.wait_for_slot(yield);
       BOOST_REQUIRE(slot);
 
       ++run_count;
@@ -48,10 +48,7 @@ BOOST_AUTO_TEST_CASE(test_scheduler) {
 
       Timer timer(exec);
       timer.expires_after(chrono::milliseconds(std::rand() % 500));
-      sys::error_code ec;
-      timer.async_wait(yield[ec]);
-
-      BOOST_REQUIRE(!ec);
+      BOOST_REQUIRE(timer.async_wait(yield));
     });
   }
 
@@ -65,14 +62,13 @@ BOOST_AUTO_TEST_CASE(test_scheduler_cancel) {
   Scheduler scheduler(exec, 0);
   bool done = false;
 
-  task::spawn_detached(exec, [&exec, &scheduler, &done](auto yield) {
-    Cancel cancel;
-    task::spawn_detached(exec, [&exec, &cancel](auto yield) {
+  spawn_detached(exec, [&exec, &scheduler, &done](Async yield) {
+    auto y = yield;
+    spawn_detached(exec, [&exec, &y](Async yield) {
       asio::post(exec, yield);
-      cancel();
+      y.cancel();
     });
-    BOOST_REQUIRE_THROW(std::ignore =
-                            scheduler.wait_for_slot(Async(yield, cancel)),
+    BOOST_REQUIRE_THROW(std::ignore = scheduler.wait_for_slot(y),
                         Async::Cancelled);
     BOOST_REQUIRE_EQUAL(scheduler.waiter_count(), 0);
     done = true;
@@ -88,13 +84,13 @@ BOOST_AUTO_TEST_CASE(test_scheduler_destroy_mid_run) {
 
   auto scheduler = make_unique<Scheduler>(exec, 0);
 
-  task::spawn_detached(exec, [&exec, &scheduler](auto yield) {
-    task::spawn_detached(exec, [&exec, &scheduler](auto yield) {
+  spawn_detached(exec, [&exec, &scheduler](Async yield) {
+    spawn_detached(exec, [&exec, &scheduler](Async yield) {
       asio::post(exec, yield);
       scheduler.reset();
     });
 
-    auto slot = scheduler->wait_for_slot(Async(yield));
+    auto slot = scheduler->wait_for_slot(yield);
     BOOST_REQUIRE(!slot);
     BOOST_REQUIRE_EQUAL(slot.error(), asio::error::operation_aborted);
   });

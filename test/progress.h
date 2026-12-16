@@ -3,7 +3,7 @@
 #include <iostream>
 
 #include "async_sleep.h"
-#include "task.h"
+#include "util/async.h"
 #include "util/cancel.h"
 #include "util/executor.h"
 
@@ -12,13 +12,13 @@ namespace ouinet {
 struct Progress {
   Progress(const util::AsioExecutor &ex, std::string message)
       : _message(std::move(message)) {
-    task::spawn_detached(ex, [&, ex](boost::asio::yield_context yield) {
-      Cancel cancel(_cancel);
+    // `async_sleep` throws `Async::Cancelled` once `_cancel` fires.
+    spawn_detached(ex, _cancel, [&](Async yield) {
       const char p[] = {'|', '/', '-', '\\'};
 
-      while (!cancel) {
+      while (true) {
         std::cerr << _message << "... " << p[_i++ % 4] << '\r';
-        async_sleep(std::chrono::milliseconds(200), cancel, yield);
+        async_sleep(std::chrono::milliseconds(200), yield);
       }
     });
   }

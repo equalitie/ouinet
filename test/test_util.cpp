@@ -7,6 +7,7 @@
 #include <iostream>
 #include <namespaces.h>
 #include <task.h>
+#include <util/async.h>
 
 using namespace std;
 using namespace ouinet;
@@ -32,7 +33,7 @@ BOOST_AUTO_TEST_CASE(test_cancel) {
 
       auto start = Clock::now();
 
-      task::spawn_detached(ctx, [&](asio::yield_context yield) {
+      spawn_detached(ctx.get_executor(), [&](Async yield) {
         asio::post(ctx, yield);
         cancel();
       });
@@ -55,11 +56,11 @@ BOOST_AUTO_TEST_CASE(test_cancel) {
 
       auto start = Clock::now();
 
-      task::spawn_detached(
-          ctx, [c1 = std::move(c1), &ctx](asio::yield_context yield) mutable {
-            asio::post(ctx, yield);
-            c1();
-          });
+      spawn_detached(ctx.get_executor(),
+                     [c1 = std::move(c1), &ctx](Async yield) mutable {
+                       asio::post(ctx, yield);
+                       c1();
+                     });
 
       BOOST_REQUIRE(!c1);
       BOOST_REQUIRE(!c2);
@@ -73,7 +74,7 @@ BOOST_AUTO_TEST_CASE(test_cancel) {
   {
     asio::io_context ctx;
 
-    task::spawn_detached(ctx, [&](asio::yield_context yield) {
+    spawn_detached(ctx.get_executor(), [&](Async) {
       Cancel c;
 
       {

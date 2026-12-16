@@ -4,7 +4,7 @@
 
 #include "../src/bittorrent/mainline_dht.h"
 #include "../src/constants.h"
-#include "../src/task.h"
+#include "../src/util/async.h"
 #include "../src/util/file_io/async_file_handle.h"
 #include "../src/util/hash.h"
 #include "../src/util/sign.h"
@@ -186,7 +186,7 @@ int main(int argc, const char **argv) {
     multiplexers.push_back(std::move(m));
   }
 
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     using namespace std::chrono;
 
     sys::error_code ec;
@@ -195,7 +195,9 @@ int main(int argc, const char **argv) {
     while (!dht->all_ready() && !ec) {
       cerr << "Not ready yet..." << endl;
       timer.expires_after(chrono::seconds(1));
-      timer.async_wait(yield[ec]);
+      if (auto r = timer.async_wait(yield); !r) {
+        ec = r.error();
+      }
     }
 
     if (ec) {
@@ -205,8 +207,6 @@ int main(int argc, const char **argv) {
 
     cerr << "Start" << endl;
 
-    Cancel cancel;
-
     steady_clock::time_point start = steady_clock::now();
 
     async_file_handle input(ctx, ::dup(STDIN_FILENO));
@@ -214,8 +214,9 @@ int main(int argc, const char **argv) {
 
     boost::asio::streambuf buffer;
     while (true) {
-      boost::asio::async_write(output, asio::buffer("> "), yield[ec]);
-      size_t n = asio::async_read_until(input, buffer, '\n', yield[ec]);
+      std::ignore = boost::asio::async_write(output, asio::buffer("> "), yield);
+      auto [read_ec, n] =
+          asio::async_read_until(input, buffer, '\n', asio::as_tuple(yield));
 
       vector<string> cmd_toks;
       {
@@ -246,8 +247,8 @@ int main(int argc, const char **argv) {
 
         auto salt = ouinet::util::sha1_digest(get_cmd.dht_key);
 
-        auto get_result = dht->mutable_get(
-            get_cmd.public_key, as_string_view(salt), Async(yield, cancel));
+        auto get_result =
+            dht->mutable_get(get_cmd.public_key, as_string_view(salt), yield);
         boost::optional<MutableDataItem> opt_data;
         ec = get_result ? sys::error_code() : get_result.error();
         if (get_result)
@@ -296,7 +297,7 @@ int main(int argc, const char **argv) {
         auto item = MutableDataItem::sign(
             put_cmd.dht_value, seq, as_string_view(salt), put_cmd.private_key);
 
-        auto put_result = dht->mutable_put(item, Async(yield, cancel));
+        auto put_result = dht->mutable_put(item, yield);
         ec = put_result ? sys::error_code() : put_result.error();
 
         if (ec) {
@@ -320,40 +321,40 @@ int main(int argc, const char **argv) {
         string key_base = util::str("ouinet-stress-test-", std::rand());
 
         for (unsigned int i = 0; i < 32; ++i) {
-          task::spawn_detached(
-              ctx, [&, i, lock = wc.lock()](asio::yield_context yield) {
-                steady_clock::time_point start = steady_clock::now();
+          spawn_detached(ctx.get_executor(), [&, i,
+                                              lock = wc.lock()](Async yield) {
+            steady_clock::time_point start = steady_clock::now();
 
-                auto key = util::str(key_base, "-", i, "-key");
-                auto val = util::str(key_base, "-", i, "-val");
+            auto key = util::str(key_base, "-", i, "-key");
+            auto val = util::str(key_base, "-", i, "-val");
 
-                auto salt = ouinet::util::sha1_digest(key);
+            auto salt = ouinet::util::sha1_digest(key);
 
-                using Time = boost::posix_time::ptime;
-                Time unix_epoch(boost::gregorian::date(1970, 1, 1));
-                Time ts = boost::posix_time::microsec_clock::universal_time();
+            using Time = boost::posix_time::ptime;
+            Time unix_epoch(boost::gregorian::date(1970, 1, 1));
+            Time ts = boost::posix_time::microsec_clock::universal_time();
 
-                auto seq = (ts - unix_epoch).total_milliseconds();
+            auto seq = (ts - unix_epoch).total_milliseconds();
 
-                cerr << "seq: " << seq << endl;
+            cerr << "seq: " << seq << endl;
 
-                auto item = MutableDataItem::sign(
-                    val, seq, as_string_view(salt), stress_cmd.private_key);
+            auto item = MutableDataItem::sign(val, seq, as_string_view(salt),
+                                              stress_cmd.private_key);
 
-                auto put_result = dht->mutable_put(item, Async(yield, cancel));
-                ec = put_result ? sys::error_code() : put_result.error();
+            auto put_result = dht->mutable_put(item, yield);
+            ec = put_result ? sys::error_code() : put_result.error();
 
-                if (ec) {
-                  cerr << "FINISH" << i << ": Error " << ec.message()
-                       << ", took:" << secs(now() - start) << "s\n";
-                } else {
-                  cerr << "FINISH" << i
-                       << ": Success, took:" << secs(now() - start) << "s\n";
-                }
-              });
+            if (ec) {
+              cerr << "FINISH" << i << ": Error " << ec.message()
+                   << ", took:" << secs(now() - start) << "s\n";
+            } else {
+              cerr << "FINISH" << i << ": Success, took:" << secs(now() - start)
+                   << "s\n";
+            }
+          });
         }
 
-        wc.wait(yield);
+        std::ignore = wc.wait(yield);
         cerr << "End. Took " << secs(now() - start) << " seconds" << endl;
       } else {
         usage(std::cout, args[0]);

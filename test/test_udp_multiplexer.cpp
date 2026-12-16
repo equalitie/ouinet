@@ -78,13 +78,12 @@ BOOST_DATA_TEST_CASE(test_rate_limiter_cancellation,
 
     auto y = yield;
 
-    task::spawn_detached(exec,
-                         [&y, exec, cancel_delay](asio::yield_context yield) {
-                           asio::steady_timer timer{exec};
-                           timer.expires_after(cancel_delay);
-                           timer.async_wait(yield);
-                           y.cancel();
-                         });
+    spawn_detached(exec, [&y, exec, cancel_delay](Async yield) {
+      asio::steady_timer timer{exec};
+      timer.expires_after(cancel_delay);
+      BOOST_REQUIRE(timer.async_wait(yield));
+      y.cancel();
+    });
 
     const auto start_time = steady_clock::now();
     BOOST_REQUIRE_THROW(std::ignore =

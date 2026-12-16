@@ -3,7 +3,7 @@
 
 #include "async_sleep.h"
 #include "cxx/metrics.h"
-#include "task.h"
+#include "util/async.h"
 #include "util/test_dir.h"
 #include <boost/asio/spawn.hpp>
 #include <iostream>
@@ -27,16 +27,14 @@ BOOST_AUTO_TEST_CASE(enable_enable) {
 
   asio::io_context ctx;
 
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     auto encryption_key = *metrics::EncryptionKey::validate(public_key_pem);
     auto client = metrics::Client(test_dir.path(), std::move(encryption_key));
 
-    Cancel cancel;
-
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.enable(ctx.get_executor(), [](auto, auto, auto) {});
 
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.enable(ctx.get_executor(), [](auto, auto, auto) {});
   });
 
@@ -52,16 +50,14 @@ BOOST_AUTO_TEST_CASE(disable_disable) {
 
   asio::io_context ctx;
 
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     auto encryption_key = *metrics::EncryptionKey::validate(public_key_pem);
     auto client = metrics::Client(test_dir.path(), std::move(encryption_key));
 
-    Cancel cancel;
-
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.disable();
 
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.disable();
   });
 
@@ -77,19 +73,17 @@ BOOST_AUTO_TEST_CASE(enable_disable_enable) {
 
   asio::io_context ctx;
 
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     auto encryption_key = *metrics::EncryptionKey::validate(public_key_pem);
     auto client = metrics::Client(test_dir.path(), std::move(encryption_key));
 
-    Cancel cancel;
-
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.enable(ctx.get_executor(), [](auto, auto, auto) {});
 
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.disable();
 
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.enable(ctx.get_executor(), [](auto, auto, auto) {});
   });
 
@@ -105,19 +99,17 @@ BOOST_AUTO_TEST_CASE(disable_enable_disable) {
 
   asio::io_context ctx;
 
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     auto encryption_key = *metrics::EncryptionKey::validate(public_key_pem);
     auto client = metrics::Client(test_dir.path(), std::move(encryption_key));
 
-    Cancel cancel;
-
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.disable();
 
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.enable(ctx.get_executor(), [](auto, auto, auto) {});
 
-    async_sleep(300ms, cancel, yield);
+    async_sleep(300ms, yield);
     client.disable();
   });
 

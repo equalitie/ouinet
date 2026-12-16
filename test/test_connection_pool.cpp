@@ -1,7 +1,7 @@
 #define BOOST_TEST_MODULE connection - pool
 #include <boost/test/unit_test.hpp>
 
-#include "../src/task.h"
+#include "../src/util/async.h"
 #include "connection_pool.h"
 #include <boost/asio/detached.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -10,6 +10,8 @@
 #include <boost/asio/write.hpp>
 #include <chrono>
 
+#include "util/unwrap.h"
+
 using namespace ouinet;
 
 BOOST_AUTO_TEST_SUITE(connection_pool)
@@ -17,63 +19,69 @@ BOOST_AUTO_TEST_SUITE(connection_pool)
 BOOST_AUTO_TEST_CASE(test_behavior) {
   asio::io_context ctx;
 
-  task::spawn_detached(ctx, [&ctx](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&ctx](Async yield) {
     asio::ip::tcp::acceptor server(
         ctx, asio::ip::tcp::endpoint(asio::ip::tcp::v4(), 50123));
     server.listen();
 
     asio::ip::tcp::socket connection(ctx);
-    server.async_accept(connection, yield);
+    unwrap(server.async_accept(connection, yield));
     server.close();
 
-    asio::async_write(connection, asio::const_buffer("test1\n", 6), yield);
+    unwrap(
+        asio::async_write(connection, asio::const_buffer("test1\n", 6), yield));
 
     {
       asio::steady_timer timer(ctx);
       timer.expires_after(std::chrono::milliseconds(1000));
-      timer.async_wait(yield);
+      unwrap(timer.async_wait(yield));
     }
 
-    asio::async_write(connection, asio::const_buffer("test2\n", 6), yield);
+    unwrap(
+        asio::async_write(connection, asio::const_buffer("test2\n", 6), yield));
 
     {
       asio::steady_timer timer(ctx);
       timer.expires_after(std::chrono::milliseconds(1000));
-      timer.async_wait(yield);
+      unwrap(timer.async_wait(yield));
     }
 
-    asio::async_write(connection, asio::const_buffer("test3\n", 6), yield);
+    unwrap(
+        asio::async_write(connection, asio::const_buffer("test3\n", 6), yield));
 
     {
       asio::steady_timer timer(ctx);
       timer.expires_after(std::chrono::milliseconds(2000));
-      timer.async_wait(yield);
+      unwrap(timer.async_wait(yield));
     }
 
-    asio::async_write(connection, asio::const_buffer("test4\n", 6), yield);
+    unwrap(
+        asio::async_write(connection, asio::const_buffer("test4\n", 6), yield));
 
     {
       asio::steady_timer timer(ctx);
       timer.expires_after(std::chrono::milliseconds(1000));
-      timer.async_wait(yield);
+      unwrap(timer.async_wait(yield));
     }
 
-    asio::async_write(connection, asio::const_buffer("test5\n", 6), yield);
+    unwrap(
+        asio::async_write(connection, asio::const_buffer("test5\n", 6), yield));
 
     connection.close();
   });
 
-  task::spawn_detached(ctx, [&ctx](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&ctx](Async yield) {
     ConnectionPool<std::string> pool;
 
     {
       asio::ip::tcp::socket connection(ctx);
-      connection.async_connect(
+      unwrap(connection.async_connect(
           asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 50123),
-          yield);
+          yield));
 
       char buffer[6];
-      asio::async_read(connection, asio::mutable_buffer(buffer, 6), yield);
+      unwrap(
+          asio::async_read(connection, asio::mutable_buffer(buffer, 6), yield));
       BOOST_CHECK_EQUAL(std::string(buffer, 6), "test1\n");
 
       GenericStream stream{std::move(connection)};
@@ -96,7 +104,8 @@ BOOST_AUTO_TEST_CASE(test_behavior) {
        */
 
       char buffer[6];
-      asio::async_read(connection, asio::mutable_buffer(buffer, 6), yield);
+      unwrap(
+          asio::async_read(connection, asio::mutable_buffer(buffer, 6), yield));
       BOOST_CHECK_EQUAL(std::string(buffer, 6), "test2\n");
 
       pool.push_back(std::move(connection));
@@ -116,12 +125,13 @@ BOOST_AUTO_TEST_CASE(test_behavior) {
       {
         asio::steady_timer timer(ctx);
         timer.expires_after(std::chrono::milliseconds(2000));
-        timer.async_wait(yield);
+        unwrap(timer.async_wait(yield));
       }
 
       {
         char buffer[6];
-        asio::async_read(connection, asio::mutable_buffer(buffer, 6), yield);
+        unwrap(asio::async_read(connection, asio::mutable_buffer(buffer, 6),
+                                yield));
         BOOST_CHECK_EQUAL(std::string(buffer, 6), "test3\n");
       }
 
@@ -132,7 +142,8 @@ BOOST_AUTO_TEST_CASE(test_behavior) {
 
       {
         char buffer[6];
-        asio::async_read(connection, asio::mutable_buffer(buffer, 6), yield);
+        unwrap(asio::async_read(connection, asio::mutable_buffer(buffer, 6),
+                                yield));
         BOOST_CHECK_EQUAL(std::string(buffer, 6), "test4\n");
       }
 
@@ -143,7 +154,7 @@ BOOST_AUTO_TEST_CASE(test_behavior) {
       {
         asio::steady_timer timer(ctx);
         timer.expires_after(std::chrono::milliseconds(2000));
-        timer.async_wait(yield);
+        unwrap(timer.async_wait(yield));
       }
 
       /*

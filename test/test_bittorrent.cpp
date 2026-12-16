@@ -78,27 +78,28 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
   DhtNode dht(std::move(m), metrics_dht.dht_node_ipv4(),
               std::make_shared<dns::Resolver>(), rx_limit, {}, {}, {});
 
-  task::spawn_detached(exec, [&](auto yield) {
+  spawn_detached(exec, [&](Async yield) {
     sys::error_code ec;
-    Cancel cancel_signal;
 
     NodeID infohash = util::sha1_digest("ouinet-test-" + to_string(time(0)));
 
-    auto started = dht.start(Async(yield));
+    auto started = dht.start(yield);
     ec = started ? sys::error_code() : started.error();
 
     asio::steady_timer timer(dht.get_executor());
     while (!ec && !dht.ready()) {
       timer.expires_after(chrono::milliseconds(200));
-      timer.async_wait(yield[ec]);
+      if (auto r = timer.async_wait(yield); !r) {
+        ec = r.error();
+      }
     }
     BOOST_REQUIRE(!ec);
 
     const uint8_t max_retries = 5;
 
     for (uint8_t i = 0; i < max_retries; i++) {
-      auto announced = dht.tracker_announce(infohash, dht.wan_endpoint().port(),
-                                            Async(yield, cancel_signal));
+      auto announced =
+          dht.tracker_announce(infohash, dht.wan_endpoint().port(), yield);
       ec = announced ? sys::error_code() : announced.error();
       if (!ec) {
         break;
@@ -106,8 +107,7 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
         BOOST_TEST_MESSAGE("Announcing (" << i << "/" << max_retries
                                           << ") failed with: " << ec.message());
         ec = {};
-        async_sleep(3s, cancel_signal, yield[ec]);
-        BOOST_REQUIRE(!ec);
+        async_sleep(3s, yield);
       }
     }
 
@@ -116,7 +116,7 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
     std::set<udp::endpoint> peers;
 
     for (uint8_t i = 0; i < max_retries; i++) {
-      auto found = dht.tracker_get_peers(infohash, Async(yield, cancel_signal));
+      auto found = dht.tracker_get_peers(infohash, yield);
       ec = found ? sys::error_code() : found.error();
       peers = std::move(found).value_or(decltype(found)::value_type{});
       if (!ec) {
@@ -125,8 +125,7 @@ BOOST_AUTO_TEST_CASE(test_bep_5, *utf::timeout(240)) {
         BOOST_TEST_MESSAGE("Get peers (" << i << "/" << max_retries
                                          << ") failed with: " << ec.message());
         ec = {};
-        async_sleep(3s, cancel_signal, yield[ec]);
-        BOOST_REQUIRE(!ec);
+        async_sleep(3s, yield);
       }
     }
 
@@ -186,8 +185,8 @@ BOOST_AUTO_TEST_CASE(
   size_t push_get_count = 8;
   size_t success_count = 0;
 
-  task::spawn_detached(exec, [&](auto yield) {
-    auto started = dht.start(Async(yield));
+  spawn_detached(exec, [&](Async yield) {
+    auto started = dht.start(yield);
     ec = started ? sys::error_code() : started.error();
 
     BOOST_REQUIRE(!ec);
@@ -196,7 +195,7 @@ BOOST_AUTO_TEST_CASE(
     WaitCondition wc(exec);
 
     for (size_t i = 0; i < push_get_count; i++) {
-      task::spawn_detached(exec, [&, lock = wc.lock(), i](auto yield) {
+      spawn_detached(exec, cancel, [&, lock = wc.lock(), i](Async yield) {
         BOOST_REQUIRE(!ec);
 
         stringstream salt;
@@ -208,7 +207,7 @@ BOOST_AUTO_TEST_CASE(
         auto item = mutable_data(value.str(), salt.str(), skey);
 
         // auto start = Clock::now();
-        auto put_result = dht.data_put_mutable(item, Async(yield, cancel));
+        auto put_result = dht.data_put_mutable(item, yield);
         ec = put_result ? sys::error_code() : put_result.error();
         // cerr << "Putting data " << value.str()
         //      << " took " << seconds(Clock::now() - start) << "s"
@@ -219,8 +218,7 @@ BOOST_AUTO_TEST_CASE(
           return;
 
         // start = Clock::now();
-        auto get_result =
-            dht.data_get_mutable(pkey, salt.str(), Async(yield, cancel));
+        auto get_result = dht.data_get_mutable(pkey, salt.str(), yield);
         boost::optional<MutableDataItem> opt_data;
         ec = get_result ? sys::error_code() : get_result.error();
         if (get_result)
@@ -241,8 +239,7 @@ BOOST_AUTO_TEST_CASE(
       });
     }
 
-    wc.wait(yield[ec]);
-    BOOST_REQUIRE(!ec);
+    BOOST_REQUIRE(wc.wait(yield));
 
     dht.stop();
   });
