@@ -272,9 +272,7 @@ BOOST_DATA_TEST_CASE(concurrent_release_and_cancel,
                      boost::unit_test::data::make({0, 1}), order) {
   asio::io_context ctx;
 
-  task::spawn_detached(ctx.get_executor(), [=](asio::yield_context y) {
-    Async yield(y);
-
+  spawn_detached(ctx.get_executor(), [=](Async yield) {
     bool done = false;
     ConditionVariable done_cv(yield.get_executor());
 

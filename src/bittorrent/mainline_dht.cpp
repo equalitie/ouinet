@@ -2307,28 +2307,26 @@ MainlineDht::add_endpoint(asio_utp::udp_multiplexer m) {
   Promise<asio::ip::udp::endpoint> promise(_exec);
   auto future = promise.get_future();
 
-  task::spawn_detached(_exec, [this, trace = _trace,
-                               promise = std::move(promise),
-                               local_ep](auto y) mutable {
-    Async yield(y, _cancel, std::move(trace));
+  spawn_detached(
+      _exec, _cancel, _trace,
+      [this, promise = std::move(promise), local_ep](Async yield) mutable {
+        auto cancelled = yield.cancel_slot([&] {
+          if (auto it = _nodes.find(local_ep); it != _nodes.end()) {
+            _nodes.erase(it);
+          }
+        });
 
-    auto cancelled = yield.cancel_slot([&] {
-      if (auto it = _nodes.find(local_ep); it != _nodes.end()) {
-        _nodes.erase(it);
-      }
-    });
+        auto &node = _nodes[local_ep];
+        auto result = node->start(yield);
 
-    auto &node = _nodes[local_ep];
-    auto result = node->start(yield);
+        if (result) {
+          promise.set_value(node->wan_endpoint());
+        }
 
-    if (result) {
-      promise.set_value(node->wan_endpoint());
-    }
+        // TODO: should we send errors as well?
 
-    // TODO: should we send errors as well?
-
-    _ready_cv.notify();
-  });
+        _ready_cv.notify();
+      });
 
   return future;
 }

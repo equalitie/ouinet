@@ -33,10 +33,10 @@ struct fixture_file_io : fixture_base {
   fixture_file_io() : exec(ctx.get_executor()) {}
 
   template <class Job> void run(Job job) {
-    task::spawn_detached(
-        ctx.get_executor(), [job = std::move(job)](asio::yield_context yield) {
+    ouinet::spawn_detached(
+        ctx.get_executor(), [job = std::move(job)](Async yield) {
           try {
-            job(Async(yield));
+            job(yield);
           } catch (const std::exception &e) {
             BOOST_ERROR(std::string("Test ended with exception: ") + e.what());
           }

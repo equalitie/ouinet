@@ -245,14 +245,13 @@ static const array<string, 4> rs_chunk_ext{
 static const auto rs_chunk_ext_empty = rs_block_sig_cx_empty;
 
 template <class F> static void run_spawned(asio::io_context &ctx, F &&f) {
-  task::spawn_detached(
-      ctx.get_executor(), [f = std::forward<F>(f)](asio::yield_context yield) {
-        try {
-          f(Async(yield));
-        } catch (const std::exception &e) {
-          BOOST_ERROR(string("Test ended with exception: ") + e.what());
-        }
-      });
+  spawn_detached(ctx.get_executor(), [f = std::forward<F>(f)](Async yield) {
+    try {
+      f(yield);
+    } catch (const std::exception &e) {
+      BOOST_ERROR(string("Test ended with exception: ") + e.what());
+    }
+  });
   ctx.run();
 }
 

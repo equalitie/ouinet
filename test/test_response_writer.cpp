@@ -72,11 +72,8 @@ template <class TestFn> void spawn_test(TestFn &&test_fn) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(
-      exec, [test_fn = std::move(test_fn)](asio::yield_context yield) {
-        Cancel c;
-        test_fn(Async(yield, c));
-      });
+  spawn_detached(
+      exec, [test_fn = std::move(test_fn)](Async yield) { test_fn(yield); });
 
   ctx.run();
 }

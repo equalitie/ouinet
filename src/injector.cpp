@@ -954,204 +954,205 @@ Injector::Injector(InjectorConfig config, asio::io_context &ctx,
                              _config.ouisync_config().udp_endpoints);
   }
 
-  task::spawn_detached(_exec, [this, proxy_server = std::move(proxy_server),
-                               trace = std::move(trace),
-                               mock_dht = std::move(mock_dht)](
-                                  asio::yield_context y) mutable {
-    Async yield(y, _cancel, trace);
+  spawn_detached(
+      _exec, _cancel, std::move(trace),
+      [this, proxy_server = std::move(proxy_server),
+       mock_dht = std::move(mock_dht)](Async yield) mutable {
+        auto trace = yield.trace();
 
-    // -------------------------------------------------------------------------------------
-    // Start Ouisync
-    if (_inner->_ouisync) {
-      auto ec = _inner->_ouisync->start(yield);
-      if (ec) {
-        LOG_WARN(yield, " Failed to start Ouisync: ", ec);
-      }
-    }
-
-    // -------------------------------------------------------------------------------------
-    // Setup UDP sockets
-    std::vector<asio_utp::udp_multiplexer> plain_sockets;
-    std::vector<asio_utp::udp_multiplexer> tls_sockets;
-
-    if (_config.ouisync_config().transport) {
-      assert(_inner->_ouisync);
-
-      auto ouisync_sockets = _inner->_ouisync->open_network_sockets(yield);
-      if (!ouisync_sockets) {
-        LOG_WARN(yield, " Failed to open Ouisync network sockets: ",
-                 ouisync_sockets.error());
-        return;
-      }
-
-      for (auto &ouisync_socket : *ouisync_sockets) {
-        asio_utp::udp_multiplexer socket(_exec);
-        socket.bind(std::make_unique<ouisync_service::OuisyncSocket>(
-            std::move(ouisync_socket)));
-        tls_sockets.push_back(std::move(socket));
-      }
-    } else {
-      if (_config.utp_endpoint()) {
-        udp::endpoint endpoint = *_config.utp_endpoint();
-        asio_utp::udp_multiplexer socket(_exec);
-
-        sys::error_code ec;
-        socket.bind(endpoint, ec);
-
-        if (ec) {
-          LOG_WARN(trace, " Failed to bind UDP socket to address ", endpoint,
-                   ": ", ec.what());
-        } else {
-          LOG_INFO(trace, " uTP address: ", endpoint);
-
-          util::create_state_file(_config.repo_root() / "endpoint-utp",
-                                  util::str(socket.local_endpoint()));
-
-          plain_sockets.push_back(std::move(socket));
-        }
-      }
-
-      if (_config.utp_tls_endpoint()) {
-        udp::endpoint endpoint = *_config.utp_tls_endpoint();
-        asio_utp::udp_multiplexer socket(_exec);
-
-        sys::error_code ec;
-        socket.bind(endpoint, ec);
-
-        if (ec) {
-          LOG_WARN(trace, " Failed to bind UDP socket to address ", endpoint,
-                   ": ", ec.what());
-        } else {
-          LOG_INFO(trace, " uTP/TLS address: ", endpoint);
-
-          util::create_state_file(_config.repo_root() / "endpoint-utp-tls",
-                                  util::str(socket.local_endpoint()));
-
-          tls_sockets.push_back(std::move(socket));
-        }
-      }
-    }
-
-    // -------------------------------------------------------------------------------------
-    // Setup uTP servers
-    for (auto &socket : plain_sockets) {
-      auto srv = make_unique<ouiservice::UtpOuiServiceServer>(socket);
-      proxy_server->add(std::move(srv));
-    }
-
-    for (auto &socket : tls_sockets) {
-      auto base = make_unique<ouiservice::UtpOuiServiceServer>(socket);
-      proxy_server->add(make_unique<ouiservice::TlsOuiServiceServer>(
-          _exec, std::move(base), *_ssl_context));
-    }
-
-    // -------------------------------------------------------------------------------------
-    // Setup DHT
-    if (mock_dht) {
-      _dht = mock_dht;
-    } else {
-      auto dht = std::make_shared<bt::MainlineDht>(
-          _exec, metrics::Client::noop().mainline_dht(), _dns_resolver,
-          _config.udp_mux_rx_limit_in_bytes(),
-          fs::path{}, // default storage dir
-          bt::bootstrap::Config()
-              .with_default(!_config.bt_bootstrap_no_default())
-              .with_extras(_config.bt_bootstrap_extras()),
-          trace.tag("dht"));
-
-      if (_config.bt_allow_martians()) {
-        dht->set_peer_filter(bt::PeerFilter::none);
-      }
-
-      _dht = std::move(dht);
-    }
-
-    for (auto &socket : plain_sockets) {
-      std::ignore = _dht->add_endpoint(std::move(socket));
-    }
-
-    for (auto &socket : tls_sockets) {
-      std::ignore = _dht->add_endpoint(std::move(socket));
-    }
-
-    // Fallback DHT endpoint
-    if (_dht->local_endpoints().empty()) {
-      sys::error_code ec;
-      asio_utp::udp_multiplexer socket(_exec);
-      socket.bind(_config.bittorrent_endpoint(), ec);
-
-      if (ec) {
-        LOG_WARN(trace, "Failed to bind UDP socket to address ",
-                 _config.bittorrent_endpoint(), ": ", ec.what());
-      } else {
-        std::ignore = _dht->add_endpoint(std::move(socket));
-      }
-    }
-
-    if (_dht->local_endpoints().empty()) {
-      LOG_ERROR(trace,
-                " Failed to bind the BitTorrent DHT to any local endpoint");
-    }
-
-    {
-      auto swarm_name = _config.bep5_injector_swarm_name();
-      bt::NodeID infohash = util::sha1_digest(swarm_name);
-      LOG_INFO(trace, " Injector swarm: sha1('", swarm_name,
-               "'): ", infohash.to_hex());
-
-      _inner->_bep5_announcer = std::make_unique<bt::Bep5PeriodicAnnouncer>(
-          infohash, _dht, std::move(trace));
-    }
-
-    // -------------------------------------------------------------------------------------
-    // Setup I2P
-    if (_config.listen_on_i2p()) {
-      struct Server : public OuiServiceImplementationServer {
-        sys::error_code start_listen(Async) override {
-          return sys::error_code();
+        // -------------------------------------------------------------------------------------
+        // Start Ouisync
+        if (_inner->_ouisync) {
+          auto ec = _inner->_ouisync->start(yield);
+          if (ec) {
+            LOG_WARN(yield, " Failed to start Ouisync: ", ec);
+          }
         }
 
-        void stop_listen() override { _cancel(); }
+        // -------------------------------------------------------------------------------------
+        // Setup UDP sockets
+        std::vector<asio_utp::udp_multiplexer> plain_sockets;
+        std::vector<asio_utp::udp_multiplexer> tls_sockets;
 
-        std::expected<GenericStream, sys::error_code>
-        accept(Async yield) override {
-          auto &s = _session_task.wait_ref(yield);
+        if (_config.ouisync_config().transport) {
+          assert(_inner->_ouisync);
 
-          if (!s) {
-            LOG_WARN(_trace, " I2P session was not created");
-            return std::unexpected(s.error());
+          auto ouisync_sockets = _inner->_ouisync->open_network_sockets(yield);
+          if (!ouisync_sockets) {
+            LOG_WARN(yield, " Failed to open Ouisync network sockets: ",
+                     ouisync_sockets.error());
+            return;
           }
 
-          auto result = s->accept(yield);
+          for (auto &ouisync_socket : *ouisync_sockets) {
+            asio_utp::udp_multiplexer socket(_exec);
+            socket.bind(std::make_unique<ouisync_service::OuisyncSocket>(
+                std::move(ouisync_socket)));
+            tls_sockets.push_back(std::move(socket));
+          }
+        } else {
+          if (_config.utp_endpoint()) {
+            udp::endpoint endpoint = *_config.utp_endpoint();
+            asio_utp::udp_multiplexer socket(_exec);
 
-          if (!result.has_value()) {
-            LOG_WARN(_trace, " Failed to accept I2P connection");
-            return std::unexpected(result.error());
+            sys::error_code ec;
+            socket.bind(endpoint, ec);
+
+            if (ec) {
+              LOG_WARN(trace, " Failed to bind UDP socket to address ",
+                       endpoint, ": ", ec.what());
+            } else {
+              LOG_INFO(trace, " uTP address: ", endpoint);
+
+              util::create_state_file(_config.repo_root() / "endpoint-utp",
+                                      util::str(socket.local_endpoint()));
+
+              plain_sockets.push_back(std::move(socket));
+            }
           }
 
-          return std::move(*result);
+          if (_config.utp_tls_endpoint()) {
+            udp::endpoint endpoint = *_config.utp_tls_endpoint();
+            asio_utp::udp_multiplexer socket(_exec);
+
+            sys::error_code ec;
+            socket.bind(endpoint, ec);
+
+            if (ec) {
+              LOG_WARN(trace, " Failed to bind UDP socket to address ",
+                       endpoint, ": ", ec.what());
+            } else {
+              LOG_INFO(trace, " uTP/TLS address: ", endpoint);
+
+              util::create_state_file(_config.repo_root() / "endpoint-utp-tls",
+                                      util::str(socket.local_endpoint()));
+
+              tls_sockets.push_back(std::move(socket));
+            }
+          }
         }
 
-        Server(I2pSessionTask session_task, Trace trace)
-            : _session_task(std::move(session_task)), _trace(std::move(trace)) {
+        // -------------------------------------------------------------------------------------
+        // Setup uTP servers
+        for (auto &socket : plain_sockets) {
+          auto srv = make_unique<ouiservice::UtpOuiServiceServer>(socket);
+          proxy_server->add(std::move(srv));
         }
 
-        I2pSessionTask _session_task;
-        LifetimeCancel _cancel;
-        Trace _trace;
-      };
+        for (auto &socket : tls_sockets) {
+          auto base = make_unique<ouiservice::UtpOuiServiceServer>(socket);
+          proxy_server->add(make_unique<ouiservice::TlsOuiServiceServer>(
+              _exec, std::move(base), *_ssl_context));
+        }
 
-      proxy_server->add(std::make_unique<Server>(
-          _inner->get_or_create_i2p_session(_exec, _config, _cancel), trace));
-    }
+        // -------------------------------------------------------------------------------------
+        // Setup DHT
+        if (mock_dht) {
+          _dht = mock_dht;
+        } else {
+          auto dht = std::make_shared<bt::MainlineDht>(
+              _exec, metrics::Client::noop().mainline_dht(), _dns_resolver,
+              _config.udp_mux_rx_limit_in_bytes(),
+              fs::path{}, // default storage dir
+              bt::bootstrap::Config()
+                  .with_default(!_config.bt_bootstrap_no_default())
+                  .with_extras(_config.bt_bootstrap_extras()),
+              trace.tag("dht"));
 
-    LOG_INFO(trace, " HTTP signing public key (Ed25519): ",
-             _config.cache_private_key().public_key());
+          if (_config.bt_allow_martians()) {
+            dht->set_peer_filter(bt::PeerFilter::none);
+          }
 
-    // -------------------------------------------------------------------------------------
-    // Start listening
-    listen(_config, _dns_resolver, *proxy_server, yield);
-  });
+          _dht = std::move(dht);
+        }
+
+        for (auto &socket : plain_sockets) {
+          std::ignore = _dht->add_endpoint(std::move(socket));
+        }
+
+        for (auto &socket : tls_sockets) {
+          std::ignore = _dht->add_endpoint(std::move(socket));
+        }
+
+        // Fallback DHT endpoint
+        if (_dht->local_endpoints().empty()) {
+          sys::error_code ec;
+          asio_utp::udp_multiplexer socket(_exec);
+          socket.bind(_config.bittorrent_endpoint(), ec);
+
+          if (ec) {
+            LOG_WARN(trace, "Failed to bind UDP socket to address ",
+                     _config.bittorrent_endpoint(), ": ", ec.what());
+          } else {
+            std::ignore = _dht->add_endpoint(std::move(socket));
+          }
+        }
+
+        if (_dht->local_endpoints().empty()) {
+          LOG_ERROR(trace,
+                    " Failed to bind the BitTorrent DHT to any local endpoint");
+        }
+
+        {
+          auto swarm_name = _config.bep5_injector_swarm_name();
+          bt::NodeID infohash = util::sha1_digest(swarm_name);
+          LOG_INFO(trace, " Injector swarm: sha1('", swarm_name,
+                   "'): ", infohash.to_hex());
+
+          _inner->_bep5_announcer = std::make_unique<bt::Bep5PeriodicAnnouncer>(
+              infohash, _dht, std::move(trace));
+        }
+
+        // -------------------------------------------------------------------------------------
+        // Setup I2P
+        if (_config.listen_on_i2p()) {
+          struct Server : public OuiServiceImplementationServer {
+            sys::error_code start_listen(Async) override {
+              return sys::error_code();
+            }
+
+            void stop_listen() override { _cancel(); }
+
+            std::expected<GenericStream, sys::error_code>
+            accept(Async yield) override {
+              auto &s = _session_task.wait_ref(yield);
+
+              if (!s) {
+                LOG_WARN(_trace, " I2P session was not created");
+                return std::unexpected(s.error());
+              }
+
+              auto result = s->accept(yield);
+
+              if (!result.has_value()) {
+                LOG_WARN(_trace, " Failed to accept I2P connection");
+                return std::unexpected(result.error());
+              }
+
+              return std::move(*result);
+            }
+
+            Server(I2pSessionTask session_task, Trace trace)
+                : _session_task(std::move(session_task)),
+                  _trace(std::move(trace)) {}
+
+            I2pSessionTask _session_task;
+            LifetimeCancel _cancel;
+            Trace _trace;
+          };
+
+          proxy_server->add(std::make_unique<Server>(
+              _inner->get_or_create_i2p_session(_exec, _config, _cancel),
+              trace));
+        }
+
+        LOG_INFO(trace, " HTTP signing public key (Ed25519): ",
+                 _config.cache_private_key().public_key());
+
+        // -------------------------------------------------------------------------------------
+        // Start listening
+        listen(_config, _dns_resolver, *proxy_server, yield);
+      });
 }
 
 void Injector::stop() {

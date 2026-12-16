@@ -420,9 +420,8 @@ sys::error_code Bep5Client::start(Async yield) {
     _injector_swarm->wait_for_ready(yield);
   }
 
-  task::spawn_detached(get_executor(), [this](asio::yield_context yield) {
-    status_loop(Async(yield, _cancel));
-  });
+  spawn_detached(get_executor(), _cancel,
+                 [this](Async yield) { status_loop(yield); });
 
   return sys::error_code();
 }

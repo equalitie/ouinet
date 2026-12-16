@@ -19,12 +19,12 @@ static const std::string public_host[] = {
 BOOST_DATA_TEST_CASE(test_resolve_target_public,
                      boost::unit_test::data::make(public_host), hostname) {
   asio::io_context ctx;
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     bool allow_private_targets = false;
     Request req;
     req.set(http::field::host, hostname);
     unwrap(resolve_target(req, allow_private_targets,
-                          std::make_shared<dns::Resolver>(), Async(yield)));
+                          std::make_shared<dns::Resolver>(), yield));
   });
   ctx.run();
 }
@@ -45,13 +45,12 @@ static const std::string loopback_host[] = {
 BOOST_DATA_TEST_CASE(test_resolve_target_loopback,
                      boost::unit_test::data::make(loopback_host), hostname) {
   asio::io_context ctx;
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     bool allow_private_targets = false;
     Request req;
     req.set(http::field::host, hostname);
-    auto result =
-        resolve_target(req, allow_private_targets,
-                       std::make_shared<dns::Resolver>(), Async(yield));
+    auto result = resolve_target(req, allow_private_targets,
+                                 std::make_shared<dns::Resolver>(), yield);
     BOOST_REQUIRE(!result);
   });
   ctx.run();
@@ -88,13 +87,12 @@ static const std::string private_host[] = {
 BOOST_DATA_TEST_CASE(test_resolve_target_restrict_private,
                      boost::unit_test::data::make(private_host), hostname) {
   asio::io_context ctx;
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     bool allow_private_targets = false;
     Request req;
     req.set(http::field::host, hostname);
-    auto result =
-        resolve_target(req, allow_private_targets,
-                       std::make_shared<dns::Resolver>(), Async(yield));
+    auto result = resolve_target(req, allow_private_targets,
+                                 std::make_shared<dns::Resolver>(), yield);
     BOOST_REQUIRE(!result);
   });
   ctx.run();
@@ -103,13 +101,12 @@ BOOST_DATA_TEST_CASE(test_resolve_target_restrict_private,
 BOOST_DATA_TEST_CASE(test_resolve_target_allow_private,
                      boost::unit_test::data::make(private_host), hostname) {
   asio::io_context ctx;
-  task::spawn_detached(ctx, [&](asio::yield_context yield) {
+  spawn_detached(ctx.get_executor(), [&](Async yield) {
     bool allow_private_targets = true;
     Request req;
     req.set(http::field::host, hostname);
-    auto result =
-        resolve_target(req, allow_private_targets,
-                       std::make_shared<dns::Resolver>(), Async(yield));
+    auto result = resolve_target(req, allow_private_targets,
+                                 std::make_shared<dns::Resolver>(), yield);
     BOOST_REQUIRE(result);
   });
   ctx.run();

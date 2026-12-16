@@ -31,19 +31,18 @@ struct StoringReader::Impl : std::enable_shared_from_this<Impl> {
         is_done(false) {}
 
   void start() {
-    task::spawn_detached(session.get_executor(), [self = shared_from_this()](
-                                                     asio::yield_context y) {
-      // Cancel is unused because if the `StoringReader`'s instance is
-      // destroyed, we still want to write whatever has been pushed into
-      // the queue.
-      Cancel unused_cancel;
-      Async yield(y, unused_cancel, self->trace);
-      AsyncQueueReader queue_reader(self->queue);
-      auto r = self->cache->store(self->resource_id, self->dht_group,
-                                  queue_reader, yield);
-      if (!r)
-        LOG_ERROR(yield, " Failed to write response to cache; ec=", r.error());
-    });
+    // Not cancellable because if the `StoringReader`'s instance is destroyed,
+    // we still want to write whatever has been pushed into the queue.
+    spawn_detached(
+        session.get_executor(), trace,
+        [self = shared_from_this()](Async yield) {
+          AsyncQueueReader queue_reader(self->queue);
+          auto r = self->cache->store(self->resource_id, self->dht_group,
+                                      queue_reader, yield);
+          if (!r)
+            LOG_ERROR(yield,
+                      " Failed to write response to cache; ec=", r.error());
+        });
   }
 
   std::expected<std::optional<Part>, sys::error_code>
