@@ -141,10 +141,6 @@ public:
     return os << y._trace;
   }
 
-  // For running legacy API, try not to use it unless you feel confident in
-  // re-implementing the cancellation throwing logic.
-  asio::yield_context asio_yield() const { return _asio_yield; }
-
 private:
   template <typename, asio::completion_signature...>
   friend class ::boost::asio::async_result;
