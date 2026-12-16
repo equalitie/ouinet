@@ -3,7 +3,7 @@ windows / build:
   tags:
     - shell+docker
   variables:
-    BUILD_PATH: "build/${CI_JOB_ID}"
+    BUILD_PATH: "build"
     TARGET_OS: "windows"
     CMAKE_BUILD_TYPE: "Release"
   script:
