@@ -47,6 +47,7 @@ parse_cacert_timestamp(const std::string_view cacert_data, Async &yield) {
               " Failed to parse cacert timestamp. Input: ", timestamp_str);
     return {};
   }
+
   if (!(input >> result.timezone)) {
     LOG_WARN(yield, " Failed to parse cacert timestamp timezone. Input: ",
              timestamp_str);
