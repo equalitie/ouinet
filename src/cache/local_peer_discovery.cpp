@@ -1,4 +1,5 @@
 #include "local_peer_discovery.h"
+#include "../util/async.h"
 #include <asio_utp/udp_multiplexer.hpp>
 #include <async_sleep.h>
 #include <boost/asio/ip/multicast.hpp>
@@ -112,14 +113,13 @@ struct LocalPeerDiscovery::Impl {
   }
 
   void broadcast_search_query(Cancel &cancel) {
-    task::spawn_detached(_ex, [&, cancel = cancel](asio::yield_context yield) {
-      sys::error_code ec;
+    spawn_detached(_ex, cancel, [&](Async yield) {
       udp::endpoint ep = multicast_ep;
-      _socket.async_send_to(asio::buffer(query_message()), ep, yield[ec]);
-      if (ec && !cancel) {
+      auto r = _socket.async_send_to(asio::buffer(query_message()), ep, yield);
+      if (!r) {
         LOG_ERROR("LocalPeerDiscovery: Failed to broadcast search query;"
                   " ec=",
-                  ec, " ep=", ep);
+                  r.error(), " ep=", ep);
       }
     });
   }

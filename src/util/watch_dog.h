@@ -4,6 +4,7 @@
 #include "../namespaces.h"
 #include "../or_throw.h"
 #include "../task.h"
+#include "../util/async.h"
 #include "../util/cancel.h"
 #include "../util/executor.h"
 #include <boost/asio/coroutine.hpp>
@@ -218,32 +219,31 @@ public:
   void start(const AsioExecutor &ex, Duration d, OnTimeout on_timeout) {
     stop();
 
-    task::spawn_detached(
-        ex, [self_ = this, ex, d, on_timeout = std::move(on_timeout)](
-                asio::yield_context yield) mutable {
-          State state(self_, Clock::now() + d, ex);
-          self_->state = &state;
+    spawn_detached(ex,
+                   [self_ = this, ex, d,
+                    on_timeout = std::move(on_timeout)](Async yield) mutable {
+                     State state(self_, Clock::now() + d, ex);
+                     self_->state = &state;
 
-          {
-            auto on_exit = defer([&] {
-              if (!state.self)
-                return;
-              state.self->state = nullptr;
-            });
+                     {
+                       auto on_exit = defer([&] {
+                         if (!state.self)
+                           return;
+                         state.self->state = nullptr;
+                       });
 
-            auto now = Clock::now();
-            while (now < state.deadline) {
-              state.timer.expires_after(state.deadline - now);
-              sys::error_code ec;
-              state.timer.async_wait(yield[ec]);
-              if (!state.self)
-                return;
-              now = Clock::now();
-            }
-          }
+                       auto now = Clock::now();
+                       while (now < state.deadline) {
+                         state.timer.expires_after(state.deadline - now);
+                         std::ignore = state.timer.async_wait(yield);
+                         if (!state.self)
+                           return;
+                         now = Clock::now();
+                       }
+                     }
 
-          on_timeout();
-        });
+                     on_timeout();
+                   });
   }
 
   Clock::duration stop() {

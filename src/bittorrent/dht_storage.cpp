@@ -1,7 +1,7 @@
 #include "dht_storage.h"
 
 #include "../async_sleep.h"
-#include "../task.h"
+#include "../util/async.h"
 #include "../util/bytes.h"
 #include "../util/hash.h"
 #include "../util/random.h"
@@ -124,14 +124,11 @@ Tracker::Tracker(const AsioExecutor &exec) : _exec(exec) {
   /*
    * Every so often, remove expired peers from swarms.
    */
-  task::spawn_detached(_exec, [this](asio::yield_context yield) {
-    auto terminated = _terminate_signal.connect([] {});
-
+  // `async_sleep` throws `Async::Cancelled` once `_terminate_signal` fires
+  // (in the destructor), so the loop never touches `this` after that.
+  spawn_detached(_exec, _terminate_signal, [this](Async yield) {
     while (true) {
-      async_sleep(std::chrono::seconds(60), _terminate_signal, yield);
-      if (terminated) {
-        break;
-      }
+      async_sleep(std::chrono::seconds(60), yield);
 
       auto it = _swarms.begin();
       while (it != _swarms.end()) {
@@ -168,14 +165,11 @@ DataStore::DataStore(const AsioExecutor &exec) : _exec(exec) {
   /*
    * Every so often, remove expired data items.
    */
-  task::spawn_detached(_exec, [this](asio::yield_context yield) {
-    auto terminated = _terminate_signal.connect([] {});
-
+  // `async_sleep` throws `Async::Cancelled` once `_terminate_signal` fires
+  // (in the destructor), so the loop never touches `this` after that.
+  spawn_detached(_exec, _terminate_signal, [this](Async yield) {
     while (true) {
-      async_sleep(std::chrono::seconds(60), _terminate_signal, yield);
-      if (terminated) {
-        break;
-      }
+      async_sleep(std::chrono::seconds(60), yield);
 
       std::chrono::steady_clock::time_point now =
           std::chrono::steady_clock::now();
