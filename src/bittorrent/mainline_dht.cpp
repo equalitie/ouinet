@@ -1650,13 +1650,17 @@ std::expected<void, sys::error_code> DhtNode::bootstrap(Async yield) {
             async_sleep(milliseconds(300), child_yield);
           }
         }
-      } catch (Async::Cancelled &e) {
-        if (yield.is_cancelled()) {
-          throw e;
-        }
+      } catch (const Async::Cancelled &) {
+        // Either `yield` or `child_yield` got cancelled, handled below.
       }
 
-      wc.wait(yield);
+      // Wait for the coroutines even if `yield` gets cancelled, because
+      // they reference locals. They are children of `child_yield` (itself a
+      // child of `yield`), so they get cancelled with it.
+      std::ignore = wc.wait(yield.suppress_cancel());
+      if (yield.is_cancelled()) {
+        throw Async::Cancelled();
+      }
 
       if (node_endpoints.size())
         break;
