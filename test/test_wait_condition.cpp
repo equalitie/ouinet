@@ -34,10 +34,10 @@ BOOST_AUTO_TEST_CASE(one) {
 
     milliseconds wait_duration = 100ms;
 
-    task::spawn_detached(exec, [&, lock = wait_condition.lock()](auto yield) {
+    spawn_detached(exec, [&, lock = wait_condition.lock()](Async yield) {
       Timer timer(exec);
       timer.expires_after(wait_duration);
-      timer.async_wait(yield);
+      BOOST_REQUIRE(timer.async_wait(yield));
     });
 
     auto start = Clock::now();
@@ -92,19 +92,19 @@ BOOST_AUTO_TEST_CASE(two) {
 
     optional<milliseconds> actual0, actual1;
 
-    task::spawn_detached(exec, [&, lock = wait_condition.lock()](auto yield) {
+    spawn_detached(exec, [&, lock = wait_condition.lock()](Async yield) {
       auto start = Clock::now();
       Timer timer(exec);
       timer.expires_after(100ms);
-      timer.async_wait(yield);
+      BOOST_REQUIRE(timer.async_wait(yield));
       actual0 = duration_cast<milliseconds>(Clock::now() - start);
     });
 
-    task::spawn_detached(exec, [&, lock = wait_condition.lock()](auto yield) {
+    spawn_detached(exec, [&, lock = wait_condition.lock()](Async yield) {
       auto start = Clock::now();
       Timer timer(exec);
       timer.expires_after(200ms);
-      timer.async_wait(yield);
+      BOOST_REQUIRE(timer.async_wait(yield));
       actual1 = duration_cast<milliseconds>(Clock::now() - start);
     });
 
@@ -131,26 +131,26 @@ BOOST_AUTO_TEST_CASE(test_release) {
 
     optional<milliseconds> actual0, actual1;
 
-    task::spawn_detached(
-        exec, [&, lock = wait_condition.lock()](auto yield) mutable {
+    spawn_detached(
+        exec, [&, lock = wait_condition.lock()](Async yield) mutable {
           auto start = Clock::now();
           Timer timer(exec);
           timer.expires_after(100ms);
-          timer.async_wait(yield);
+          BOOST_REQUIRE(timer.async_wait(yield));
           actual0 = duration_cast<milliseconds>(Clock::now() - start);
           // Now we unlock the lock early, so that the wait_condition
           // does not wait for the following sleep operation.
           lock.release();
           timer.expires_after(200ms);
-          timer.async_wait(yield);
+          BOOST_REQUIRE(timer.async_wait(yield));
         });
 
-    task::spawn_detached(
-        exec, [&, lock = wait_condition.lock()](auto yield) mutable {
+    spawn_detached(
+        exec, [&, lock = wait_condition.lock()](Async yield) mutable {
           auto start = Clock::now();
           Timer timer(exec);
           timer.expires_after(200ms);
-          timer.async_wait(yield);
+          BOOST_REQUIRE(timer.async_wait(yield));
           actual1 = duration_cast<milliseconds>(Clock::now() - start);
         });
 
@@ -177,12 +177,12 @@ BOOST_AUTO_TEST_CASE(two_consumers) {
 
   milliseconds sleep_duration = 200ms;
 
-  task::spawn_detached(exec, [&, lock = wait_condition.lock()](auto yield) {
+  spawn_detached(exec, [&, lock = wait_condition.lock()](Async yield) {
     auto start = Clock::now();
 
     Timer timer(exec);
     timer.expires_after(sleep_duration);
-    timer.async_wait(yield);
+    BOOST_REQUIRE(timer.async_wait(yield));
 
     actual0 = duration_cast<milliseconds>(Clock::now() - start);
   });
@@ -247,10 +247,10 @@ BOOST_AUTO_TEST_CASE(destroy_lock_before_wait_then_relock) {
       auto lock = wait_condition.lock();
     }
 
-    task::spawn_detached(exec, [&, lock = wait_condition.lock()](auto yield) {
+    spawn_detached(exec, [&, lock = wait_condition.lock()](Async yield) {
       Timer timer(exec);
       timer.expires_after(100ms);
-      timer.async_wait(yield);
+      BOOST_REQUIRE(timer.async_wait(yield));
     });
 
     auto start = Clock::now();

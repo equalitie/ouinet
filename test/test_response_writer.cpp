@@ -34,10 +34,11 @@ tcp::socket stream(stringstream &outs, WaitCondition &outwc, Async yield) {
 
   WaitCondition wc(exec);
 
-  task::spawn_detached(
-      exec, [&, lock = wc.lock()](asio::yield_context yield) mutable {
-        a.async_accept(s2, yield[accept_ec]);
-      });
+  spawn_detached(exec, [&, lock = wc.lock()](Async yield) mutable {
+    if (auto r = a.async_accept(s2, yield); !r) {
+      accept_ec = r.error();
+    }
+  });
 
   if (auto r = s1.async_connect(a.local_endpoint(), yield); !r) {
     BOOST_FAIL("Failed to connect");
@@ -48,16 +49,17 @@ tcp::socket stream(stringstream &outs, WaitCondition &outwc, Async yield) {
   if (accept_ec)
     BOOST_FAIL("Failed to accept");
 
-  task::spawn_detached(exec, [&outs, done = outwc.lock(), s = std::move(s2)](
-                                 asio::yield_context yield) mutable {
+  spawn_detached(exec, [&outs, done = outwc.lock(),
+                        s = std::move(s2)](Async yield) mutable {
     array<uint8_t, 2048> outd;
     auto outb = asio::buffer(outd);
-    size_t len = 0;
-    sys::error_code ec;
-    do {
-      outs << util::bytes::to_string_view(asio::buffer(outb, len));
-      len = s.async_read_some(outb, yield[ec]);
-    } while (!ec);
+    while (true) {
+      auto len = s.async_read_some(outb, yield);
+      if (!len) {
+        break;
+      }
+      outs << util::bytes::to_string_view(asio::buffer(outb, *len));
+    }
   });
 
   return s1;

@@ -88,11 +88,11 @@ void handle_exception(const char *actor, std::exception_ptr ep) {
 template <class ServerJob, class ClientJob>
 void run_two(asio::io_context &ctx, ServerJob server_job,
              ClientJob client_job) {
-  task::spawn_detached(ctx, [server_job = std::move(server_job),
-                             client_job = std::move(client_job)](
-                                asio::yield_context yield) mutable {
+  spawn_detached(ctx.get_executor(), [server_job = std::move(server_job),
+                                      client_job = std::move(client_job)](
+                                         Async yield) mutable {
     TestDir root;
-    auto i2p = I2pNetwork::start(root, Async(yield));
+    auto i2p = I2pNetwork::start(root, yield);
 
     WaitCondition server_finished(yield.get_executor());
     WaitCondition client_finished(yield.get_executor());
@@ -116,8 +116,8 @@ void run_two(asio::io_context &ctx, ServerJob server_job,
         },
         [](auto e) { handle_exception("client", e); });
 
-    server_finished.wait(yield);
-    client_finished.wait(yield);
+    unwrap(server_finished.wait(yield));
+    unwrap(client_finished.wait(yield));
   });
 
   ctx.run();

@@ -1,9 +1,7 @@
 #define BOOST_TEST_MODULE response_reader
 #include <boost/test/unit_test.hpp>
 
-#include "../src/or_throw.h"
 #include "../src/response_reader.h"
-#include "../src/task.h"
 #include "../src/util/wait_condition.h"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
@@ -22,33 +20,23 @@ using RR = http_response::Reader;
 namespace HR = http_response;
 
 // TODO: There should be a more straight forward way to do this.
-tcp::socket stream(string response, asio::any_io_executor exec,
-                   asio::yield_context yield) {
+tcp::socket stream(string response, asio::any_io_executor exec, Async yield) {
   auto loopback_ep = tcp::endpoint(asio::ip::address_v4::loopback(), 0);
   tcp::acceptor a(exec, loopback_ep);
   tcp::socket s1(exec), s2(exec);
 
-  sys::error_code accept_ec;
-  sys::error_code connect_ec;
-
   WaitCondition wc(exec);
 
-  task::spawn_detached(
-      exec, [&, lock = wc.lock()](asio::yield_context yield) mutable {
-        a.async_accept(s2, yield[accept_ec]);
-      });
+  spawn_detached(exec, [&, lock = wc.lock()](Async yield) mutable {
+    unwrap(a.async_accept(s2, yield));
+  });
 
-  s1.async_connect(a.local_endpoint(), yield[connect_ec]);
-  wc.wait(yield);
+  unwrap(s1.async_connect(a.local_endpoint(), yield));
+  unwrap(wc.wait(yield));
 
-  if (accept_ec)
-    return or_throw(yield, accept_ec, std::move(s1));
-  if (connect_ec)
-    return or_throw(yield, connect_ec, std::move(s1));
-
-  task::spawn_detached(exec, [rsp = std::move(response), s = std::move(s2)](
-                                 asio::yield_context yield) mutable {
-    asio::async_write(s, asio::buffer(rsp), yield);
+  spawn_detached(exec, [rsp = std::move(response),
+                        s = std::move(s2)](Async yield) mutable {
+    unwrap(asio::async_write(s, asio::buffer(rsp), yield));
   });
 
   return s1;
@@ -87,11 +75,11 @@ std::optional<HR::Part> read_part(RR &rr, Async yield) {
   return unwrap(rr.async_read_part(yield));
 }
 
-HR::Part read_full_body(RR &rr, Cancel &c, asio::yield_context y) {
+HR::Part read_full_body(RR &rr, Async yield) {
   HR::Body body({});
 
   while (true) {
-    auto opt_part = read_part(rr, Async(y, c));
+    auto opt_part = read_part(rr, yield);
     if (!opt_part)
       break;
     auto body_p = opt_part->as_body();
@@ -108,21 +96,20 @@ BOOST_AUTO_TEST_CASE(test_http10_no_body) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.0 200 OK\r\n"
                  "\r\n";
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -134,28 +121,27 @@ BOOST_AUTO_TEST_CASE(test_http10_body_no_length) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.0 200 OK\r\n"
                  "\r\n"
                  "abcdef";
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, body("abcdef"));
     // No way to know when done until hitting EOT.
     // BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -167,7 +153,7 @@ BOOST_AUTO_TEST_CASE(test_http11_no_body) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -176,15 +162,14 @@ BOOST_AUTO_TEST_CASE(test_http11_no_body) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -196,7 +181,7 @@ BOOST_AUTO_TEST_CASE(test_http11_no_body_big_header) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -208,15 +193,14 @@ BOOST_AUTO_TEST_CASE(test_http11_no_body_big_header) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -228,7 +212,7 @@ BOOST_AUTO_TEST_CASE(test_http11_body) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -238,20 +222,19 @@ BOOST_AUTO_TEST_CASE(test_http11_body) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_full_body(rr, c, y);
+    part = read_full_body(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, body("0123456789"));
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -263,7 +246,7 @@ BOOST_AUTO_TEST_CASE(test_http11_chunk) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -276,35 +259,34 @@ BOOST_AUTO_TEST_CASE(test_http11_chunk) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(4, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_body("1234"));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(0, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, trailer({}));
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -316,7 +298,7 @@ BOOST_AUTO_TEST_CASE(test_http11_trailer) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -331,35 +313,34 @@ BOOST_AUTO_TEST_CASE(test_http11_trailer) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(4, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_body("1234"));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, chunk_hdr(0, ""));
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, trailer({{"Hash", "hash_of_1234"}}));
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -371,7 +352,7 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_body_body) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -388,36 +369,35 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_body_body) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_full_body(rr, c, y);
+    part = read_full_body(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, body("0123456789"));
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
 
     rr.restart();
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE(part->is_head());
     BOOST_REQUIRE(!rr.is_done());
 
-    part = read_full_body(rr, c, y);
+    part = read_full_body(rr, y);
     BOOST_REQUIRE(part);
     BOOST_REQUIRE_EQUAL(*part, body("abcde"));
     BOOST_REQUIRE(rr.is_done());
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });
@@ -429,7 +409,7 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_chunks_body) {
   asio::io_context ctx;
   auto exec = ctx.get_executor();
 
-  task::spawn_detached(exec, [&](auto y) {
+  spawn_detached(exec, [&](Async y) {
     string rsp = "HTTP/1.1 200 OK\r\n"
                  "Date: Mon, 27 Jul 2019 12:30:20 GMT\r\n"
                  "Content-Type: text/html\r\n"
@@ -449,55 +429,54 @@ BOOST_AUTO_TEST_CASE(test_http11_restart_chunks_body) {
 
     RR rr(stream(std::move(rsp), exec, y));
 
-    Cancel c;
     std::optional<HR::Part> part;
 
     {
-      part = read_part(rr, Async(y, c));
+      part = read_part(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE(part->is_head());
       BOOST_REQUIRE(!rr.is_done());
 
-      part = read_part(rr, Async(y, c));
+      part = read_part(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, chunk_hdr(4, ""));
       BOOST_REQUIRE(!rr.is_done());
 
-      part = read_part(rr, Async(y, c));
+      part = read_part(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, chunk_body("1234"));
       BOOST_REQUIRE(!rr.is_done());
 
-      part = read_part(rr, Async(y, c));
+      part = read_part(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, chunk_hdr(0, ""));
       BOOST_REQUIRE(!rr.is_done());
 
-      part = read_part(rr, Async(y, c));
+      part = read_part(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, trailer({}));
       BOOST_REQUIRE(rr.is_done());
     }
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
 
     rr.restart();
 
     {
-      part = read_part(rr, Async(y, c));
+      part = read_part(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE(part->is_head());
       BOOST_REQUIRE(!rr.is_done());
 
-      part = read_full_body(rr, c, y);
+      part = read_full_body(rr, y);
       BOOST_REQUIRE(part);
       BOOST_REQUIRE_EQUAL(*part, body("abcde"));
       BOOST_REQUIRE(rr.is_done());
     }
 
-    part = read_part(rr, Async(y, c));
+    part = read_part(rr, y);
     BOOST_REQUIRE(!part);
     BOOST_REQUIRE(rr.is_done());
   });

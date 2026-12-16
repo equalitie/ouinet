@@ -54,7 +54,7 @@ vector<bootstrap::Address> bootstraps{
 };
 
 void init_without_bootstrapping(asio::any_io_executor exec, DhtNode &dht_node) {
-  task::spawn_detached(exec, [&](auto yield) {
+  spawn_detached(exec, [&](Async) {
     dht_node._tracker = make_unique<Tracker>(exec);
     dht_node._data_store = make_unique<DataStore>(exec);
 
@@ -66,7 +66,7 @@ void init_without_bootstrapping(asio::any_io_executor exec, DhtNode &dht_node) {
 }
 
 void do_bootstrap(asio::any_io_executor exec, DhtNode &dht_node) {
-  task::spawn_detached(exec, [&](auto yield) {
+  spawn_detached(exec, dht_node._cancel, [&](Async yield) {
     size_t success{0};
 
     cout << "server\t"
@@ -82,8 +82,7 @@ void do_bootstrap(asio::any_io_executor exec, DhtNode &dht_node) {
       Clock::time_point now;
 
       start = Clock::now();
-      auto result =
-          dht_node.bootstrap_single(bs, Async(yield, dht_node._cancel));
+      auto result = dht_node.bootstrap_single(bs, yield);
       ec = result ? sys::error_code() : result.error();
       auto r = std::move(result).value_or(decltype(result)::value_type{});
       now = Clock::now();

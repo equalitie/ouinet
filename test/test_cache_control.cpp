@@ -86,10 +86,10 @@ Pipe make_pipe(util::AsioExecutor exec) {
 Session make_session(Response rs, Async yield) {
   auto pipe = make_pipe(yield.get_executor());
 
-  task::spawn_detached(yield.get_executor(),
-                       [rs, sink = std::move(pipe.sink)](auto yield) mutable {
-                         http::async_write(sink, rs, yield);
-                       });
+  spawn_detached(yield.get_executor(),
+                 [rs, sink = std::move(pipe.sink)](Async yield) mutable {
+                   unwrap(http::async_write(sink, rs, yield));
+                 });
 
   return unwrap(Session::create(std::move(pipe.source), false, yield));
 }

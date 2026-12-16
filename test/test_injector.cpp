@@ -54,16 +54,14 @@ void run(asio::io_context &ctx, F &&async_test) {
   ctx.run();
 }
 
-void bep5_spam(const asio::yield_context &yield,
-               const udp::endpoint &target_ep) {
+void bep5_spam(Async yield, const udp::endpoint &target_ep) {
   std::string msg = "d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
   udp::socket udp_sock{yield.get_executor()};
   udp_sock.open(udp::v4());
-  Cancel cancel;
   for (auto i = 0; i < 100000; i++) {
     std::ignore =
         udp_sock.send_to(asio::buffer(msg.c_str(), msg.size()), target_ep);
-    async_sleep(10us, cancel, yield);
+    async_sleep(10us, yield);
   }
   udp_sock.close();
 }
@@ -89,7 +87,7 @@ BOOST_AUTO_TEST_CASE(test_injector_accept_dht_queries) {
         ctx);
 
     WaitCondition spam_sent{exec};
-    task::spawn_detached(exec, [&, lock = spam_sent.lock()](auto y) {
+    spawn_detached(exec, [&, lock = spam_sent.lock()](Async y) {
       bep5_spam(y, injector_ep);
     });
     std::ignore = spam_sent.wait(yield);
