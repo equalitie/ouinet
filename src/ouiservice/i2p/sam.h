@@ -259,7 +259,8 @@ public:
 
   [[nodiscard]]
   std::expected<I2pAddress, Error::CreateSession>
-  create_session(SessionId const &, const I2pDestinationKeypair &, Async);
+  create_session(SessionId const &, const I2pDestinationKeypair &, Async,
+                 uint8_t hop_count = 3);
 
   [[nodiscard]]
   std::expected<void, Error::Handshake> handshake(Async);

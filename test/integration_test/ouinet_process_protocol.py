@@ -22,6 +22,9 @@ class OuinetProcessProtocol(object):
     def __init__(self, proc_config, watchpoint_regexes: List[str]):
         self.regexes: List[str] = watchpoint_regexes
         self.benchmarks: dict[str, re.Match[str] | None] = {}
+        # Regex Counter: counts number of matches of each tracked regex,
+        # for statistical purposes
+        self.regex_counters: dict[str, int] = {}
         self._proc_config = proc_config
         self.app_name = proc_config.app_name
         self.bep3_serving_b32 = ""
@@ -58,6 +61,10 @@ class OuinetProcessProtocol(object):
             if match:
                 if not self.benchmarks[regex]:
                     self.benchmarks[regex] = match
+
+        for regex in self.regex_counters.keys():
+            if re.match(regex, data):
+                self.regex_counters[regex] += 1
 
     def look_for_serving_b32(self, data):
         m = re.match(TestFixtures.BEP3_SERVING_IDENTITY_REGEX, data)

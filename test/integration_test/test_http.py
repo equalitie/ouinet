@@ -853,6 +853,74 @@ async def test_i2p_transport(size_of_transported_blob, http_server) -> None:
 @pytest.mark.skipif(
     not IS_I2P_BUILD, reason="skipping i2p because this build has no i2p"
 )
+@pytest.mark.skipif(
+    not TestFixtures.I2P_EXTERNAL_INJECTOR_B32,
+    reason="TestFixtures.I2P_EXTERNAL_INJECTOR_B32 is empty — set it to run this test",
+)
+@pytest.mark.timeout(TestFixtures.I2P_TRANSPORT_TIMEOUT)
+@pytest.mark.asyncio
+async def test_i2p_transport_external_injector() -> None:
+    """
+    Same shape as test_i2p_transport, but the injector is NOT spawned by the
+    test — it must already be running at
+    TestFixtures.I2P_EXTERNAL_INJECTOR_B32. The client is pointed at that b32,
+    then we fetch a known public URL through the client's HTTP proxy port.
+    In case the injector is guarded behind credentials, they should be
+    fed by setting `OUINET_INJECTOR_CREDENTIALS="user:password"` env variable
+    """
+    injector_ep = "i2p:" + TestFixtures.I2P_EXTERNAL_INJECTOR_B32
+
+    client_args = [
+        "--disable-origin-access",
+        "--listen-on-tcp",
+        "127.0.0.1:" + str(TestFixtures.I2P_CLIENT["port"]),
+        "--injector-ep", injector_ep,
+        *I2P_SERVICE_ARGS,
+        "--managed-i2pd-sam-port", str(TestFixtures.I2P_CLIENT_SAM_PORT),
+        "--i2p-hops-per-tunnel", str(TestFixtures.I2P_FAST_TUNNEL_HOP_COUNT),
+    ]
+    if TestFixtures.I2P_EXTERNAL_INJECTOR_PUBLIC_KEY:
+        client_args += [
+            "--cache-http-public-key",
+            TestFixtures.I2P_EXTERNAL_INJECTOR_PUBLIC_KEY,
+        ]
+    if TestFixtures.I2P_EXTERNAL_INJECTOR_CREDENTIALS:
+        client_args += [
+            "--injector-credentials",
+            TestFixtures.I2P_EXTERNAL_INJECTOR_CREDENTIALS,
+        ]
+
+    client = run_i2p_client(
+        name=TestFixtures.I2P_CLIENT["name"],
+        idx_key=None,
+        args=client_args,
+    )
+
+    await wait_for_benchmark(client, TestFixtures.I2P_SERVICE_READY_REGEX)
+    await wait_for_benchmark(client, TestFixtures.I2P_TUNNEL_READY_REGEX)
+
+    url = TestFixtures.I2P_EXTERNAL_INJECTOR_PROBE_URL
+    errors: List[Exception] = []
+    for i in range(TestFixtures.MAX_NO_OF_TRIAL_I2P_REQUESTS):
+        print(f"external-injector fetch attempt {i + 1}: {url}")
+        try:
+            response = await request_url(
+                TestFixtures.I2P_CLIENT["port"],
+                url,
+                dict(TestFixtures.PUBLIC_INJECTOR_I2P_ROUTE),
+            )
+            assert response.status_code == 200
+            return
+        except Exception as e:
+            errors.append(e)
+            print(f"attempt {i + 1} failed: {e}")
+            await asyncio.sleep(TestFixtures.I2P_TUNNEL_HEALING_PERIOD)
+    raise IOError(f"failed to fetch {url} via external I2P injector", errors)
+
+
+@pytest.mark.skipif(
+    not IS_I2P_BUILD, reason="skipping i2p because this build has no i2p"
+)
 @pytest.mark.timeout(TestFixtures.I2P_TRANSPORT_TIMEOUT)
 @pytest.mark.asyncio
 async def test_bep5_caching_of_i2p_served_content(http_server) -> None:
@@ -1008,8 +1076,6 @@ async def test_bep3_cache_over_i2p(http_server, log, content_length):
         ],
     )
 
-    await wait_for_benchmark(client, TestFixtures.I2P_SERVICE_READY_REGEX)
-
     await wait_for_benchmark(client, TestFixtures.TCP_CLIENT_PORT_READY_REGEX)
 
     # Wait for I2P tunnel to be ready (needed for BEP3 tracker communication)
@@ -1150,3 +1216,136 @@ async def test_bep3_cache_over_i2p(http_server, log, content_length):
     await wait_for_benchmark(cache_client, TestFixtures.RESPONSE_RECEIVED_FROM_CACHE)
     # Make sure client2 got it from cache
     assert response.headers['X-Ouinet-Source'] == 'dist-cache'
+
+
+# ---------------------------------------------------------------------------
+# I2P health-check benchmark
+# ---------------------------------------------------------------------------
+# Launches a minimal I2P client, waits for the first "Self connection passed"
+# health-check line, records elapsed time, stops the client, optionally wipes the repo,
+# repeats. Prints pass/fail counts and avg/median/min/max elapsed on passes.
+#
+import statistics
+
+
+async def _run_one_i2p_hc(iteration: int) -> tuple[bool, float, int]:
+    start = time()
+    client = run_i2p_client(
+        name="i2p_hc_bench",
+        idx_key=None,
+        args=[
+            "--listen-on-tcp", "127.0.0.1:8074",
+            # dummy injector-ep so we activate i2p service
+            # we never connect to it as only the HC path matters here.
+            "--injector-ep", "i2p:" + TestFixtures.BEP3_TRACKER_ID,
+            *I2P_SERVICE_ARGS,
+            "--managed-i2pd-sam-port", str(TestFixtures.I2P_CLIENT_SAM_PORT),
+            "--i2p-hops-per-tunnel", str(TestFixtures.I2P_FAST_TUNNEL_HOP_COUNT),
+        ],
+    )
+    # Count every "Health check failed in self connection" line this client
+    # emits during this iteration, so we can report how many HC rounds had
+    # to cycle through before one passed.
+    client.regex_counters[TestFixtures.I2P_HC_SELF_CONN_FAIL_REGEX] = 0
+    try:
+        await asyncio.wait_for(
+            wait_for_benchmark(client, TestFixtures.I2P_SERVICE_READY_REGEX),
+            timeout=TestFixtures.I2P_HC_BENCH_PER_RUN_TIMEOUT_S,
+        )
+        ok = True
+    except asyncio.TimeoutError:
+        ok = False
+    self_conn_fails = client.regex_counters[TestFixtures.I2P_HC_SELF_CONN_FAIL_REGEX]
+    return ok, time() - start, self_conn_fails
+
+
+def _print_i2p_hc_bench_config():
+    print("\n===== I2P health-check bench config =====")
+    print(f"runs:                   {TestFixtures.I2P_HC_BENCH_RUNS}")
+    print(f"hops per tunnel:        {TestFixtures.I2P_FAST_TUNNEL_HOP_COUNT}")
+    print(f"per-run timeout:        {TestFixtures.I2P_HC_BENCH_PER_RUN_TIMEOUT_S}s")
+    print(f"keep repo between runs: {TestFixtures.I2P_HC_BENCH_KEEP_REPO_BETWEEN_ITERATIONS}")
+    print("==========================================\n")
+
+
+@pytest.mark.asyncio
+async def test_i2p_health_check_bench():
+    _print_i2p_hc_bench_config()
+
+    results: list[tuple[bool, float, int]] = []
+    pass_elapsed: list[float] = []
+    total_self_conn_fails = 0
+
+    for i in range(TestFixtures.I2P_HC_BENCH_RUNS):
+        print(f"\n=== I2P HC bench iteration {i + 1}/{TestFixtures.I2P_HC_BENCH_RUNS} ===")
+        try:
+            ok, elapsed, self_conn_fails = await _run_one_i2p_hc(i)
+        except Exception as e:
+            print(f"iteration {i + 1} raised: {e}")
+            ok, elapsed, self_conn_fails = (
+                False,
+                TestFixtures.I2P_HC_BENCH_PER_RUN_TIMEOUT_S,
+                0,
+            )
+        results.append((ok, elapsed, self_conn_fails))
+        if ok:
+            pass_elapsed.append(elapsed)
+        total_self_conn_fails += self_conn_fails
+
+        print(
+            f"iteration {i + 1}: ok={ok}, elapsed={elapsed:.1f}s, "
+            f"self_conn_fails={self_conn_fails}"
+        )
+
+        n_so_far = len(results)
+        fails_so_far = n_so_far - len(pass_elapsed)
+        line = (
+            f"running stats @ {n_so_far}/{TestFixtures.I2P_HC_BENCH_RUNS}: "
+            f"passed={len(pass_elapsed)} ({100 * len(pass_elapsed) / n_so_far:.1f}%) "
+            f"failed={fails_so_far}  "
+            f"self_conn_fails total={total_self_conn_fails} "
+            f"avg/run={total_self_conn_fails / n_so_far:.2f}"
+        )
+        if pass_elapsed:
+            line += (
+                f"  avg={statistics.mean(pass_elapsed):.1f}s"
+                f"  median={statistics.median(pass_elapsed):.1f}s"
+                f"  min={min(pass_elapsed):.1f}s"
+                f"  max={max(pass_elapsed):.1f}s"
+            )
+        print(line)
+
+        # Stop & drop any processes from this iteration. We can't rely 
+        # on process_janitor because the test hasn't finished
+        for p in list(proc_list):
+            try:
+                await p.stop()
+            except Exception as e:
+                print(f"warning: stop() for {p.name()} raised: {e}")
+        proc_list.clear()
+
+        # Optionally keeping the repo which reuses the identity + HC keypairs
+        # across iterations 
+        bench_repo = join(TestFixtures.REPO_FOLDER_NAME, "i2p_hc_bench")
+        if not TestFixtures.I2P_HC_BENCH_KEEP_REPO_BETWEEN_ITERATIONS and exists(bench_repo):
+            rmtree(bench_repo)
+
+    n = TestFixtures.I2P_HC_BENCH_RUNS
+    passed = len(pass_elapsed)
+    failed = n - passed
+
+    _print_i2p_hc_bench_config()
+    print("===== I2P health-check bench summary =====")
+    print(f"runs:                   {n}")
+    print(f"passed:                 {passed}  ({100 * passed / n:.1f}%)")
+    print(f"failed:                 {failed}  ({100 * failed / n:.1f}%)")
+    print(f"self_conn_fails total:  {total_self_conn_fails}")
+    print(f"self_conn_fails avg/run:{total_self_conn_fails / n:.2f}")
+    if pass_elapsed:
+        print(f"avg pass:               {statistics.mean(pass_elapsed):.1f}s")
+        print(f"median pass:            {statistics.median(pass_elapsed):.1f}s")
+        print(f"min pass:               {min(pass_elapsed):.1f}s")
+        print(f"max pass:               {max(pass_elapsed):.1f}s")
+    print("===========================================\n")
+
+    assert pass_elapsed, "no run reached health-check pass"

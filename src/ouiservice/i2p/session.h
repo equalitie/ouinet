@@ -61,13 +61,13 @@ public:
 
   [[nodiscard]]
   static std::expected<I2pSession, Error::Create>
-      create(Sam, I2pDestinationKeypair, Async);
+  create(Sam, I2pDestinationKeypair, Async, uint8_t hop_count = 3);
 
   // Conveniece to the above: connects to `Sam` and auto generates
   // `I2pDestinationKeypair`.
   [[nodiscard]]
   static std::expected<I2pSession, Error::Create>
-  create(asio::ip::tcp::endpoint sam_ep, Async);
+  create(asio::ip::tcp::endpoint sam_ep, Async, uint8_t hop_count = 3);
 
   [[nodiscard]]
   std::expected<asio::ip::tcp::socket, Error::Connect>

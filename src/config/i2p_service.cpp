@@ -17,7 +17,10 @@ void add_i2p_service_options(boost::program_options::options_description &dsc) {
       "Attempt to start `i2pd` in the same process")(
       "managed-i2pd-sam-port", po::value<uint16_t>()->default_value(7656),
       "SAM TCP port for the i2pd instance managed by ouinet (lib or exe); "
-      "0 will always leads to portUDP=65535 due to a bug in i2pd SAMBridge");
+      "0 will always leads to portUDP=65535 due to a bug in i2pd SAMBridge")(
+      "i2p-hc-fails-before-restart", po::value<size_t>()->default_value(0),
+      "Restart the managed i2pd after this many consecutive i2p health-check "
+      "failure. 0 disables the restart completely (default).");
 }
 
 std::optional<I2pService::Config>
@@ -60,6 +63,9 @@ parse_i2p_service_config(po::variables_map const &vm,
   if (!config.ext && !config.i2pd_exe && !config.i2pd_lib) {
     return {};
   }
+
+  config.hc_fails_before_i2pd_restart =
+      vm["i2p-hc-fails-before-restart"].as<size_t>();
 
   return config;
 }

@@ -15,6 +15,9 @@
 
 #include <boost/asio/read.hpp>
 #include <boost/asio/write.hpp>
+#include <boost/filesystem/fstream.hpp>
+#include <boost/filesystem/operations.hpp>
+#include <sstream>
 
 namespace ouinet {
 
@@ -30,15 +33,15 @@ struct Connection {
 struct Init {
   struct External {
     tcp::endpoint sam_endpoint;
-    I2pSession session;
+    std::shared_ptr<I2pSession> session;
   };
 
   struct Internal {
     I2pd i2pd;
-    I2pSession session;
+    std::shared_ptr<I2pSession> session;
   };
 
-  I2pSession &session() {
+  std::shared_ptr<I2pSession> &session() {
     return std::visit(
         overloaded{[](External &v) -> auto & { return v.session; },
                    [](Internal &v) -> auto & { return v.session; }},
@@ -73,10 +76,45 @@ struct I2pService::Inner {
 
   Watch<State> get_state_watch() const { return Watch<State>(state); }
 
+  static std::optional<I2pDestinationKeypair>
+  load_keypair(const fs::path &path) {
+    if (!fs::exists(path)) {
+      LOG_DEBUG("No stored I2P keypair at: ", path);
+      return {};
+    }
+    fs::ifstream ifs(path);
+    std::stringstream buf;
+    buf << ifs.rdbuf();
+    auto kp = I2pDestinationKeypair::from_json_string(buf.str());
+    if (kp)
+      LOG_DEBUG("Loaded I2P keypair from: ", path);
+    else
+      LOG_WARN("Failed to parse I2P keypair from: ", path);
+    return kp;
+  }
+
+  static void store_keypair(const fs::path &path,
+                            const I2pDestinationKeypair &kp) {
+    LOG_DEBUG("Storing I2P keypair to: ", path);
+    fs::ofstream ofs(path);
+    ofs << kp.to_json_string();
+  }
+
+  // Creates a session, reusing the keypair stored at `keypair_path` when
+  // there is one and generating a fresh one (written back to that path)
+  // otherwise. Retries until `max_duration` is exhausted.
   std::expected<I2pSession, sys::error_code> create_i2p_session_with_retry(
-      tcp::endpoint sam_endpoint,
-      std::chrono::steady_clock::duration max_duration, Async yield) {
+      tcp::endpoint sam_endpoint, const std::optional<fs::path> &keypair_path,
+      std::chrono::steady_clock::duration max_duration, Async yield,
+      uint8_t hop_count = 3) {
     using R = std::expected<I2pSession, sys::error_code>;
+
+    std::optional<I2pDestinationKeypair> stored;
+    if (keypair_path)
+      stored = load_keypair(*keypair_path);
+
+    if (stored)
+      LOG_DEBUG(yield, " Trying to reuse stored session");
 
     auto now = std::chrono::steady_clock::now;
 
@@ -95,11 +133,23 @@ struct I2pService::Inner {
       auto session = timeout(
           end - iter_start,
           [&](Async yield) -> R {
-            return I2pSession::create(sam_endpoint, yield);
+            if (!stored)
+              return I2pSession::create(sam_endpoint, yield, hop_count);
+            auto sam = Sam::connect(sam_endpoint, yield);
+            if (!sam)
+              return std::unexpected(sam.error());
+            // Copy rather than move: a later retry needs `stored` intact.
+            return I2pSession::create(std::move(*sam), *stored, yield,
+                                      hop_count);
           },
           yield);
 
       if (session) {
+        if (stored) {
+          LOG_DEBUG(yield, " Reused stored session");
+        } else if (keypair_path) {
+          store_keypair(*keypair_path, session->destination_keypair());
+        }
         return session;
       }
 
@@ -112,6 +162,9 @@ struct I2pService::Inner {
       }
     }
 
+    if (stored)
+      LOG_WARN(yield, " Stored session failed: ", last_error.message());
+
     return std::unexpected(last_error);
   }
 
@@ -120,7 +173,7 @@ struct I2pService::Inner {
                  Async yield) {
     using R = std::expected<tcp::socket, sys::error_code>;
 
-    auto addr = server_session.local_addr().to_b32();
+    auto addr = server_session.local_addr();
 
     WaitCondition wc(yield.get_executor());
 
@@ -166,43 +219,60 @@ struct I2pService::Inner {
     return n == n_received;
   }
 
-  void keep_performing_health_check(Init init, Async yield) {
-    LOG_DEBUG(yield, " Creating session 2/2");
-    state.send(State::PerformingHealthCheck{});
+  // Returns true if the health check passed, false on any type of failure
+  bool keep_performing_health_check(const Init &init, Async yield) {
+    LOG_DEBUG(yield, " Creating health check session 1/2");
 
-    auto session0 = std::move(init.session());
-    auto session1 = I2pSession::create(init.sam_endpoint(), yield);
+    auto session0 = create_i2p_session_with_retry(
+        init.sam_endpoint(), config.health_check_session_a_path, 2min, yield,
+        0);
+
+    if (!session0) {
+      LOG_DEBUG(yield,
+                " Health check session 1 creation failed: ", session0.error());
+      return false;
+    }
+
+    LOG_DEBUG(yield, " Health check session 1/2 established, local_addr: ",
+              session0->local_addr().to_b32());
+
+    LOG_DEBUG(yield, " Creating health check session 2/2");
+
+    auto session1 = create_i2p_session_with_retry(
+        init.sam_endpoint(), config.health_check_session_b_path, 2min, yield,
+        0);
 
     if (!session1) {
       LOG_DEBUG(yield, " Session 2 creation failed: ", session1.error());
-      return;
+      return false;
     }
+
+    LOG_DEBUG(yield, " Health check session 2/2 established, local_addr: ",
+              session1->local_addr().to_b32());
 
     LOG_DEBUG(yield, " Performing self connection check");
 
     auto connections =
-        connected_pair(std::move(session0), std::move(*session1), yield);
+        connected_pair(std::move(*session0), std::move(*session1), yield);
 
     if (!connections) {
       LOG_DEBUG(yield, " Health check failed in self connection: ",
                 connections.error());
-      return;
+      return false;
     }
+
+    LOG_DEBUG(yield,
+              " Self connection passed. SAM endpoint: ", init.sam_endpoint());
 
     uint64_t n = 0;
     while (
         ping(connections->first.socket, connections->second.socket, n, yield)) {
-      if (!state.value().is<State::Running>()) {
-        LOG_DEBUG(yield, " Self connection passed. SAM endpoint: ",
-                  init.sam_endpoint());
-        state.send(State::Running{init.sam_endpoint()});
-      }
       ++n;
       async_sleep(10s, yield);
     }
 
     LOG_DEBUG(yield, " Health check failed in ping");
-    state.send(State::Starting{});
+    return true;
   }
 
   std::optional<Init> try_external_service(Async yield) {
@@ -213,16 +283,19 @@ struct I2pService::Inner {
       return {};
     }
 
-    LOG_DEBUG(yield, " Creating session 1/2 ");
+    LOG_DEBUG(yield, " Creating main session");
 
-    auto session = create_i2p_session_with_retry(conf->endpoint, 10s, yield);
+    auto session = create_i2p_session_with_retry(
+        conf->endpoint, config.identity_keypair_path, 10s, yield);
 
     if (!session) {
-      LOG_DEBUG(yield, " Session 1 creation failed: ", session.error());
+      LOG_DEBUG(yield, " Main session creation failed: ", session.error());
       return {};
     }
 
-    return Init::External{conf->endpoint, std::move(*session)};
+    auto sptr = std::make_shared<I2pSession>(std::move(*session));
+    state.send(State::Running{conf->endpoint, sptr});
+    return Init::External{conf->endpoint, sptr};
   }
 
   std::optional<Init> try_i2pd_exe(Async yield) {
@@ -248,17 +321,20 @@ struct I2pService::Inner {
       return {};
     }
 
-    LOG_DEBUG(yield, " Creating session 1/2");
+    LOG_DEBUG(yield, " Creating main session");
 
-    auto session =
-        create_i2p_session_with_retry(i2pd->sam_endpoint(), 2min, yield);
+    auto session = create_i2p_session_with_retry(
+        i2pd->sam_endpoint(), config.identity_keypair_path, 2min, yield);
 
     if (!session) {
-      LOG_DEBUG(yield, " Session 1 creation failed: ", session.error());
+      LOG_DEBUG(yield, " Main session creation failed: ", session.error());
       return {};
     }
 
-    return Init::Internal{std::move(*i2pd), std::move(*session)};
+    auto ep = i2pd->sam_endpoint();
+    auto sptr = std::make_shared<I2pSession>(std::move(*session));
+    state.send(State::Running{ep, sptr});
+    return Init::Internal{std::move(*i2pd), sptr};
   }
 
   std::optional<Init> try_i2pd_lib(Async yield) {
@@ -283,17 +359,20 @@ struct I2pService::Inner {
       return {};
     }
 
-    LOG_DEBUG(yield, " Creating session 1/2");
+    LOG_DEBUG(yield, " Creating main session");
 
-    auto session =
-        create_i2p_session_with_retry(i2pd->sam_endpoint(), 2min, yield);
+    auto session = create_i2p_session_with_retry(
+        i2pd->sam_endpoint(), config.identity_keypair_path, 2min, yield);
 
     if (!session) {
-      LOG_DEBUG(yield, " Session 1 creation failed: ", session.error());
+      LOG_DEBUG(yield, " Main session creation failed: ", session.error());
       return {};
     }
 
-    return Init::Internal{std::move(*i2pd), std::move(*session)};
+    auto ep = i2pd->sam_endpoint();
+    auto sptr = std::make_shared<I2pSession>(std::move(*session));
+    state.send(State::Running{ep, sptr});
+    return Init::Internal{std::move(*i2pd), sptr};
   }
 
   void run(Async yield) {
@@ -313,12 +392,41 @@ struct I2pService::Inner {
         return;
       }
 
-      if (auto init = try_external_service(yield.tag("ext"))) {
-        keep_performing_health_check(std::move(*init), yield.tag("ext"));
-      } else if (auto init = try_i2pd_exe(yield.tag("exe"))) {
-        keep_performing_health_check(std::move(*init), yield.tag("exe"));
-      } else if (auto init = try_i2pd_lib(yield.tag("lib"))) {
-        keep_performing_health_check(std::move(*init), yield.tag("lib"));
+      std::optional<Init> init;
+      if (auto i = try_external_service(yield.tag("ext")))
+        init = std::move(i);
+      else if (auto i = try_i2pd_exe(yield.tag("exe")))
+        init = std::move(i);
+      else if (auto i = try_i2pd_lib(yield.tag("lib")))
+        init = std::move(i);
+
+      if (!init) {
+        async_sleep(delay, yield);
+        continue;
+      }
+
+      // Count consecutive failed HC rounds; once we hit the configured limit,
+      // we respawn i2pd.
+      size_t consecutive_hc_fails = 0;
+
+      while (true) {
+        bool reached_self_connect = keep_performing_health_check(*init, yield);
+        if (reached_self_connect) {
+          consecutive_hc_fails = 0;
+        } else {
+          ++consecutive_hc_fails;
+          LOG_WARN(yield, " Health check failed (", consecutive_hc_fails, "/",
+                   config.hc_fails_before_i2pd_restart, " consecutive)");
+          // keep_performing_health_check only delays on success so we pause
+          // in case the failure was immediate
+          async_sleep(delay, yield);
+        }
+        if (config.hc_fails_before_i2pd_restart > 0 &&
+            consecutive_hc_fails >= config.hc_fails_before_i2pd_restart) {
+          LOG_WARN(yield, " Restarting i2pd after ", consecutive_hc_fails,
+                   " consecutive health check failures");
+          break;
+        }
       }
 
       async_sleep(delay, yield);

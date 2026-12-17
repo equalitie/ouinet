@@ -14,6 +14,7 @@
 #include <boost/optional/optional_io.hpp>
 #include <boost/program_options.hpp>
 #include <boost/program_options/value_semantic.hpp>
+#include <fstream>
 #ifndef __WIN32
 #include "increase_open_file_limit.h"
 #endif
@@ -24,6 +25,11 @@ namespace po = boost::program_options;
 
 #define _LOG_FILE_NAME "log.txt"
 static const fs::path log_file_name{_LOG_FILE_NAME};
+
+static const fs::path i2p_destination_keypair_file_name{
+    "i2p_destination_keypair.json"};
+static const fs::path i2p_hc_a_file_name{"i2p_hc_a.json"};
+static const fs::path i2p_hc_b_file_name{"i2p_hc_b.json"};
 
 #define _DEFAULT_STATIC_CACHE_SUBDIR ".ouinet"
 static const fs::path default_static_cache_subdir{_DEFAULT_STATIC_CACHE_SUBDIR};
@@ -845,6 +851,15 @@ ClientConfig::ClientConfig(int argc, const char *argv[]) {
   _metrics = MetricsConfig::parse(vm);
 
   _i2p_service_config = parse_i2p_service_config(vm, _repo_root);
+
+  if (_i2p_service_config) {
+    _i2p_service_config->identity_keypair_path =
+        _repo_root / i2p_destination_keypair_file_name;
+    _i2p_service_config->health_check_session_a_path =
+        _repo_root / i2p_hc_a_file_name;
+    _i2p_service_config->health_check_session_b_path =
+        _repo_root / i2p_hc_b_file_name;
+  }
 
   save_persistent(); // only if no errors happened
 }
