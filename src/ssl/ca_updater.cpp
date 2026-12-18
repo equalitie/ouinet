@@ -1,22 +1,25 @@
-#include <boost/filesystem.hpp>
-
 #include "ca_updater.h"
-
 #include "async_sleep.h"
 #include "logger.h"
 #include "namespaces.h"
+#include <boost/filesystem.hpp>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 
 namespace ouinet::ssl::ca_updater {
 
 using namespace std::chrono_literals;
 using namespace std::string_view_literals;
 
+namespace {
+
 struct CACERT_Timestamp {
   std::string timezone;
-  std::chrono::local_seconds timestamp;
+  std::time_t timestamp;
 };
 
-static std::optional<CACERT_Timestamp>
+std::optional<CACERT_Timestamp>
 parse_cacert_timestamp(const std::string_view cacert_data, Async &yield) {
   constexpr auto prefix = "## Certificate data from Mozilla as of:"sv;
 
@@ -40,14 +43,25 @@ parse_cacert_timestamp(const std::string_view cacert_data, Async &yield) {
   std::istringstream input{std::string{timestamp_str}};
   input.imbue(std::locale::classic());
 
-  CACERT_Timestamp result;
-  if (std::chrono::from_stream(input, "%a %b %e %T %Y", result.timestamp)
-          .fail()) {
+
+  std::tm tm{};
+  // Certificate data from Mozilla as of: Thu Dec  3 04:12:02 2026 GMT
+  if (!(input >> std::get_time(&tm, "%a %b %d %T %Y"))) {
     LOG_ERROR(yield,
               " Failed to parse cacert timestamp. Input: ", timestamp_str);
     return {};
   }
+  const auto timestamp = std::mktime(&tm);
+  if (timestamp == std::time_t{-1}) {
+    LOG_ERROR(yield,
+              " Failed to convert cacert timestamp. Input: ", timestamp_str);
+    return {};
+  }
 
+  CACERT_Timestamp result{
+    .timezone = "",
+    .timestamp = timestamp,
+};
   if (!(input >> result.timezone)) {
     LOG_WARN(yield, " Failed to parse cacert timestamp timezone. Input: ",
              timestamp_str);
@@ -57,7 +71,7 @@ parse_cacert_timestamp(const std::string_view cacert_data, Async &yield) {
 }
 
 // format: checksum, 2 spaces, filename, \n newline
-static std::optional<util::SHA256::digest_type>
+std::optional<util::SHA256::digest_type>
 parse_sha256_checksum_file(std::string_view checksum_file_data,
                            const std::string_view requested_filename,
                            Async &yield) {
@@ -95,6 +109,8 @@ parse_sha256_checksum_file(std::string_view checksum_file_data,
   }
   return {};
 }
+
+} // anonymous namespace
 
 CACertUpdater::CACertUpdater(const std::string_view ca_cert_store_path,
                              Async &yield)
@@ -200,14 +216,16 @@ void CACertUpdater::update_loop() {
         LOG_WARN(_yield, " Discarding outdated cacert");
 
     } else {
-      constexpr auto max_gap_between_two_timezones = std::chrono::hours{26};
-      if (downloaded_cacert_timestamp->timestamp -
-              max_gap_between_two_timezones >
-          timestamp_of_currently_loaded_cacert->timestamp) {
+      const double difference_seconds = std::difftime(
+        downloaded_cacert_timestamp->timestamp,
+        timestamp_of_currently_loaded_cacert->timestamp);
+
+      constexpr double max_gap_between_two_timezones = 26 * 60 * 60;
+      if (difference_seconds > max_gap_between_two_timezones) {
+        // New timestamp is newer by more than 26 hours
         accept_new_timestamp = true;
-      } else if (downloaded_cacert_timestamp->timestamp +
-                     max_gap_between_two_timezones >=
-                 timestamp_of_currently_loaded_cacert->timestamp) {
+      }
+      else if (difference_seconds + max_gap_between_two_timezones >= 0) {
         LOG_WARN(_yield, " Accepting potentially outdated cacert with "
                          "mismatching timezones");
         accept_new_timestamp = true;
