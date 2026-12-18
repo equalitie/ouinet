@@ -12,7 +12,7 @@ namespace ouinet::ssl::ca_updater {
 using namespace std::chrono_literals;
 using namespace std::string_view_literals;
 
-namespace {
+namespace { // anonymous namespace
 
 struct CACERT_Timestamp {
   std::string timezone;
