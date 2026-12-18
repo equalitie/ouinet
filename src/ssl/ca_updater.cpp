@@ -279,7 +279,11 @@ void CACertUpdater::update_loop() {
     hash_of_currently_loaded_cacert = downloaded_checksum.value();
     timestamp_of_currently_loaded_cacert = downloaded_cacert_timestamp;
 
-    on_update(std::move(new_ctx), _cacert_file.filename().c_str());
+    LOG_INFO(_yield,
+             " Updated cacert downloaded successfully."
+             " Attempting to reload TLS context");
+
+    on_update(std::move(new_ctx), _cacert_file.filename().string());
     success = true;
   }
 }

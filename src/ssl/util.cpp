@@ -20,7 +20,7 @@
 //     https://stackoverflow.com/questions/39772878/reliable-way-to-get-root-ca-certificates-on-windows
 //
 static void add_windows_root_certs(boost::asio::ssl::context &ctx,
-                                   sys::error_code &ec) {
+                                   boost::system::error_code &ec) {
   HCERTSTORE hStore = CertOpenSystemStore(0, "ROOT");
   if (hStore == NULL) {
     const DWORD err = GetLastError();
