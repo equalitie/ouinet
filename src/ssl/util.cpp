@@ -24,7 +24,8 @@ static void add_windows_root_certs(boost::asio::ssl::context &ctx,
   HCERTSTORE hStore = CertOpenSystemStore(0, "ROOT");
   if (hStore == NULL) {
     const DWORD err = GetLastError();
-    ec = sys::error_code(static_cast<int>(err), sys::system_category());
+    ec = boost::system::error_code(static_cast<int>(err),
+                                   boost::system::system_category());
     return;
   }
 
