@@ -102,13 +102,13 @@ InjectorConfig::options_description() {
               "origin-ca-cert-store-auto-update",
               po::bool_switch(&_origin_ca_cert_store_auto_update)
                   ->default_value(false),
-                  "Auto update origin CA certificate store")
-          ("ouisync-udp-ep",
-          po::value<std::vector<std::string>>()->composing(),
-          "UDP endpoint(s) to bind Ouisync to (in <IP>:<PORT> format).")(
-          "ouisync-transport",
-          po::bool_switch(&_ouisync.transport)->default_value(false),
-        "(Experimental) Use Ouisync as network transport layer.")
+              "Auto update origin CA certificate store")(
+              "ouisync-udp-ep",
+              po::value<std::vector<std::string>>()->composing(),
+              "UDP endpoint(s) to bind Ouisync to (in <IP>:<PORT> format).")(
+              "ouisync-transport",
+              po::bool_switch(&_ouisync.transport)->default_value(false),
+              "(Experimental) Use Ouisync as network transport layer.")
       // Cache options
       ("ed25519-private-key", po::value<string>(),
        "Ed25519 private key for cache-related signatures (hex-encoded)");
