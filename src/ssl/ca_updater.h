@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "api.h"
 #include "util/async.h"
 #include "util/hash.h"
 
@@ -14,7 +15,7 @@ namespace ouinet::ssl::ca_updater {
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;
 
-class CACertUpdater {
+class OUINET_COMMON_API CACertUpdater {
 protected:
   virtual bool was_stopped() = 0;
 
