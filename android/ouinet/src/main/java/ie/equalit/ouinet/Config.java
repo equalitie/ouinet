@@ -49,7 +49,8 @@ public class Config implements Parcelable {
         private String cacheHttpPubKey;
         private String injectorCredentials;
         private String injectorTlsCert;
-        private String tlsCaCertStoreDir;
+        private String originCaCertStorePath;
+        private boolean originCaCertStoreAutoUpdate = false;
         private String errorPagePath;
         private String cacheType;
         private boolean cachePrivate = false;
@@ -135,8 +136,12 @@ public class Config implements Parcelable {
          * Path to a .pem file with CA certificates.
          * One can get it from e.g.: https://curl.haxx.se/docs/caextract.html
          */
-        public ConfigBuilder setTlsCaCertStoreDir(@Nullable String tlsCaCertStoreDir){
-            this.tlsCaCertStoreDir = tlsCaCertStoreDir;
+        public ConfigBuilder setOriginCaCertStorePath(@Nullable String originCaCertStorePath){
+            this.originCaCertStorePath = originCaCertStorePath;
+            return this;
+        }
+        public ConfigBuilder setOriginCaCertStoreAutoUpdate(boolean originCaCertStoreAutoUpdate){
+            this.originCaCertStoreAutoUpdate = originCaCertStoreAutoUpdate;
             return this;
         }
         /**
@@ -373,18 +378,18 @@ public class Config implements Parcelable {
          * certificate.
          */
         private @Nullable String setupTlsCaCertStore(String ouinetDirectory) {
-            if (tlsCaCertStoreDir == null || !tlsCaCertStoreDir.startsWith(ASSET_PATH)) {
+            if (originCaCertStorePath == null || !originCaCertStorePath.startsWith(ASSET_PATH)) {
                 // Nothing to be done.
-                return tlsCaCertStoreDir;
+                return originCaCertStorePath;
             }
 
             // TODO: Ouinet's C++ code doesn't yet have a way to read asset
             // files from the apk. As a temporary workaround we copy the
             // asset file to a regular file and the pass path to that to
             // the C++ code.
-            String filename = tlsCaCertStoreDir.substring(ASSET_PATH.length());
+            String filename = originCaCertStorePath.substring(ASSET_PATH.length());
             String dest = ouinetDirectory + "/assets/" + filename;
-            if (copyAssetToFile(tlsCaCertStoreDir, dest)) {
+            if (copyAssetToFile(originCaCertStorePath, dest)) {
                 return dest;
             }
             return null;
@@ -482,6 +487,7 @@ public class Config implements Parcelable {
                     injectorCredentials,
                     setupInjectorTlsCert(ouinetDirectory),
                     setupTlsCaCertStore(ouinetDirectory),
+                    originCaCertStoreAutoUpdate,
                     setupErrorPage(ouinetDirectory),
                     setupCaRootCert(ouinetDirectory),
                     cacheType,
@@ -531,7 +537,8 @@ public class Config implements Parcelable {
     private String cacheHttpPubKey;
     private String injectorCredentials;
     private String injectorTlsCertPath;
-    private String tlsCaCertStoreDir;
+    private String originCaCertStorePath;
+    private boolean originCaCertStoreAutoUpdate;
     private String errorPagePath;
     private String caRootCertPath;
     private String cacheType;
@@ -579,7 +586,8 @@ public class Config implements Parcelable {
                   String cacheHttpPubKey,
                   String injectorCredentials,
                   String injectorTlsCertPath,
-                  String tlsCaCertStoreDir,
+                  String originCaCertStorePath,
+                  boolean originCaCertStoreAutoUpdate,
                   String errorPagePath,
                   String caRootCertPath,
                   String cacheType,
@@ -626,7 +634,8 @@ public class Config implements Parcelable {
         this.cacheHttpPubKey = cacheHttpPubKey;
         this.injectorCredentials = injectorCredentials;
         this.injectorTlsCertPath = injectorTlsCertPath;
-        this.tlsCaCertStoreDir = tlsCaCertStoreDir;
+        this.originCaCertStorePath = originCaCertStorePath;
+        this.originCaCertStoreAutoUpdate = originCaCertStoreAutoUpdate;
         this.errorPagePath = errorPagePath;
         this.caRootCertPath = caRootCertPath;
         this.cacheType = cacheType;
@@ -684,8 +693,11 @@ public class Config implements Parcelable {
     public String getInjectorTlsCertPath() {
         return injectorTlsCertPath;
     }
-    public String getTlsCaCertStoreDir() {
-        return tlsCaCertStoreDir;
+    public String getOriginCaCertStorePath() {
+        return originCaCertStorePath;
+    }
+    public boolean getOriginCaCertStoreAutoUpdate() {
+        return originCaCertStoreAutoUpdate;
     }
     public String getErrorPagePath() {
         return errorPagePath;
@@ -834,7 +846,8 @@ public class Config implements Parcelable {
         out.writeString(cacheHttpPubKey);
         out.writeString(injectorCredentials);
         out.writeString(injectorTlsCertPath);
-        out.writeString(tlsCaCertStoreDir);
+        out.writeString(originCaCertStorePath);
+        out.writeInt(originCaCertStoreAutoUpdate ? 1 : 0);
         out.writeString(errorPagePath);
         out.writeString(caRootCertPath);
         out.writeString(cacheType);
@@ -892,7 +905,8 @@ public class Config implements Parcelable {
         cacheHttpPubKey = in.readString();
         injectorCredentials = in.readString();
         injectorTlsCertPath = in.readString();
-        tlsCaCertStoreDir = in.readString();
+        originCaCertStorePath = in.readString();
+        originCaCertStoreAutoUpdate = in.readInt() != 0;
         errorPagePath = in.readString();
         caRootCertPath = in.readString();
         cacheType = in.readString();

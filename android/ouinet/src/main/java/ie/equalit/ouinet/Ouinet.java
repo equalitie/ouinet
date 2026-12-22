@@ -113,7 +113,8 @@ public class Ouinet {
 
         maybeAdd(args, "--injector-credentials",   config.getInjectorCredentials());
         maybeAdd(args, "--cache-http-public-key",  config.getCacheHttpPubKey());
-        maybeAdd(args, "--tls-ca-cert-store-dir",  config.getTlsCaCertStoreDir());
+        maybeAdd(args, "--origin-ca-cert-store-path",  config.getOriginCaCertStorePath());
+        maybeAddBool(args, "--origin-ca-cert-store-auto-update",  config.getOriginCaCertStoreAutoUpdate());
         maybeAdd(args, "--injector-tls-cert-file", config.getInjectorTlsCertPath());
         maybeAdd(args, "--cache-type",             config.getCacheType());
         maybeAdd(args, "--cache-static-repo",      config.getCacheStaticPath());
