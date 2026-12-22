@@ -242,7 +242,7 @@ template <class F> void check_cancels(const Async &yield, F wait) {
 
 BOOST_AUTO_TEST_CASE(per_operation_cancel_timer) {
   async_test([](Async yield) {
-    check_cancels(yield, [](Async yield) {
+    check_cancels(yield.with_cancellation_slot(), [](Async yield) {
       asio::steady_timer timer(yield.get_executor());
       timer.expires_after(30s);
       (void)timer.async_wait(yield);
@@ -255,7 +255,7 @@ BOOST_AUTO_TEST_CASE(per_operation_cancel_channel) {
     asio::experimental::channel<void(sys::error_code, int)> channel(
         yield.get_executor());
 
-    check_cancels(yield,
+    check_cancels(yield.with_cancellation_slot(),
                   [&](Async yield) { (void)channel.async_receive(yield); });
   });
 }
@@ -285,7 +285,7 @@ auto wait_for_cancel(const asio::any_io_executor &exec, Token &&token) {
 
 BOOST_AUTO_TEST_CASE(per_operation_cancel_any_completion_handler) {
   async_test([](Async yield) {
-    check_cancels(yield, [](Async yield) {
+    check_cancels(yield.with_cancellation_slot(), [](Async yield) {
       (void)wait_for_cancel(yield.get_executor(), yield);
     });
   });
@@ -295,6 +295,7 @@ BOOST_AUTO_TEST_CASE(per_operation_cancel_any_completion_handler) {
 BOOST_AUTO_TEST_CASE(per_operation_cancel_handler_slot) {
   async_test([](Async yield) {
     bool connected = false;
+    auto y = yield.with_cancellation_slot();
 
     asio::async_initiate<Async, void()>(
         [&](auto handler) {
@@ -303,9 +304,27 @@ BOOST_AUTO_TEST_CASE(per_operation_cancel_handler_slot) {
           asio::post(asio::get_associated_executor(handler),
                      std::move(handler));
         },
-        yield);
+        y);
 
     BOOST_CHECK(connected);
+  });
+}
+
+BOOST_AUTO_TEST_CASE(per_operation_cancel_is_disabled_by_default) {
+  async_test([](Async yield) {
+    std::optional<bool> connected;
+
+    asio::async_initiate<Async, void()>(
+        [&](auto handler) {
+          connected =
+              asio::get_associated_cancellation_slot(handler).is_connected();
+          auto exec = asio::get_associated_executor(handler);
+          asio::post(exec, std::move(handler));
+        },
+        yield);
+
+    BOOST_REQUIRE(connected);
+    BOOST_REQUIRE(!*connected);
   });
 }
 
@@ -314,7 +333,7 @@ BOOST_AUTO_TEST_CASE(associated_cancellation_slot) {
                                asio::cancellation_slot>);
 
   async_test([](Async yield) {
-    auto y1 = yield;
+    auto y1 = yield.with_cancellation_slot();
     auto y2 = y1;
 
     std::optional<asio::cancellation_type> fired1;
@@ -342,5 +361,25 @@ BOOST_AUTO_TEST_CASE(associated_cancellation_slot) {
     y1.cancel();
     BOOST_REQUIRE(fired1);
     BOOST_CHECK(*fired1 == asio::cancellation_type::total);
+  });
+}
+
+BOOST_AUTO_TEST_CASE(associated_cancellation_slot_is_disabled_by_default) {
+  async_test([](Async yield) {
+    auto slot = asio::get_associated_cancellation_slot(yield);
+    BOOST_REQUIRE(!slot.is_connected());
+  });
+}
+
+BOOST_AUTO_TEST_CASE(cancellation_slot_enable_is_passed_to_children) {
+  async_test([](Async yield) {
+    auto y = yield.with_cancellation_slot();
+
+    BOOST_REQUIRE(
+        asio::get_associated_cancellation_slot(Async(y)).is_connected());
+    BOOST_REQUIRE(
+        asio::get_associated_cancellation_slot(y.tag("foo")).is_connected());
+    BOOST_REQUIRE(asio::get_associated_cancellation_slot(y.with_trace(Trace{}))
+                      .is_connected());
   });
 }

@@ -8,6 +8,7 @@
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/async_result.hpp>
 #include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/cancellation_type.hpp>
 #include <boost/asio/spawn.hpp>
 
 #include <expected>
@@ -22,14 +23,17 @@ namespace ouinet {
 // aware", meaning that we no longer need to check whether the operation has
 // been cancelled explicitly.
 //
-// `Async` also supports asio's per-operation cancellation: operations started
-// with an `Async` completion token get a cancellation slot that emits
+// `Async` also has optional (off by default) support for asio's per-operation
+// cancellation: to enable it, create an `Async` with
+// `Async::with_cancellation_slot`. Operations started with such `Async` as
+// their completion token get a cancellation slot that emits
 // `cancellation_type::total` when the `Cancel` fires. `total` because the
-// result of a cancelled operation is discarded (`Async::Cancelled` is thrown
-// instead), so the caller couldn't learn about any partial side effects.
-// Operations that support only `terminal` or `partial` cancellation (e.g.,
-// `asio::async_read` or `asio::async_write`) are therefore not interrupted:
-// they run to completion and then `Async::Cancelled` is thrown.
+// result of a cancelled operation is discarded
+// (`Async::Cancelled` is thrown instead), so the caller couldn't learn about
+// any partial side effects. Operations that support only `terminal` or
+// `partial` cancellation (e.g., `asio::async_read` or `asio::async_write`) are
+// therefore not interrupted: they run to completion and then `Async::Cancelled`
+// is thrown.
 //
 // Finally, `Async` does not support the `operator[]` for returning errors.
 // Instead, async operations using `Async` return `std::expected` with the
@@ -53,12 +57,12 @@ public:
   using cancellation_slot_type = asio::cancellation_slot;
 
   explicit Async(asio::yield_context asio_yield, Trace trace = {})
-      : _asio_yield(asio_yield), _trace(std::move(trace)) {}
+      : Async(std::move(asio_yield), Cancel{}, std::move(trace), false) {}
 
   explicit Async(asio::yield_context asio_yield, Cancel cancel,
                  Trace trace = {})
-      : _asio_yield(asio_yield), _trace(std::move(trace)),
-        _cancel(std::move(cancel)) {}
+      : Async(std::move(asio_yield), std::move(cancel), std::move(trace),
+              false) {}
 
   Async(Async &&) = default;
   Async &operator=(Async &&) = default;
@@ -67,12 +71,14 @@ public:
   // therefore must not share the cancellation slot state with `other`.
   Async(const Async &other)
       : _asio_yield(other._asio_yield), _trace(other._trace),
-        _cancel(other._cancel) {}
+        _cancel(other._cancel),
+        _cancellation_slot_enabled(other._cancellation_slot_enabled) {}
 
   Trace trace() const { return _trace; }
 
   Async with_trace(Trace trace) const {
-    return Async(_asio_yield, _cancel, std::move(trace));
+    return Async(_asio_yield, _cancel, std::move(trace),
+                 _cancellation_slot_enabled);
   }
 
   Async tag(std::string t) { return with_trace(_trace.tag(std::move(t))); }
@@ -84,9 +90,11 @@ public:
   void spawn(Cancel cancel, auto lambda) {
     task::spawn_detached(
         _asio_yield.get_executor(),
-        [lambda = std::move(lambda), cancel = std::move(cancel),
-         trace = _trace](asio::yield_context yield) mutable {
-          lambda(Async(yield, std::move(cancel), std::move(trace)));
+        [lambda = std::move(lambda), cancel = std::move(cancel), trace = _trace,
+         cancellation_slot_enabled =
+             _cancellation_slot_enabled](asio::yield_context yield) mutable {
+          lambda(Async(yield, std::move(cancel), std::move(trace),
+                       cancellation_slot_enabled));
         },
         _trace);
   }
@@ -102,30 +110,62 @@ public:
 
   const Cancel &get_cancel() const { return _cancel; }
 
-  // Cancellation slot which emits `cancellation_type::total` when this
-  // `Async` gets cancelled. Makes `asio::get_associated_cancellation_slot`
-  // work on `Async`. Operations started with `Async` as the completion token
-  // don't need it: they get a slot of their own (see `async_result` below).
+  // Enable asio-style per-operation cancellation on this `Async`.
+  //
+  // Returns a child of this `Async` with a bound cancellation slot connected to
+  // the inner `Cancel`. Such `Async` can then be passed as the completion token
+  // to any async operation that supports per-operation cancellation and when
+  // the `Async` (or any of its ancestors) is cancelled, any cancellation
+  // handler installed by the operation will be triggered.
+  //
+  // Note: The reason this method exists (as opposed to enabling the
+  // cancellation slot by default) is that we want the per-operation
+  // cancellation to be opt-in to not break legacy code. Eventually that legacy
+  // code will be updated and this method can be removed.
+  Async with_cancellation_slot() const {
+    return Async(_asio_yield, _cancel, _trace, true);
+  }
+
+  // If cancellation slot is enabled (i.e., this `Async` was created with
+  // `Async::with_cancellation_slot` or is a descendant of such `Async`),
+  // returns a cancellation slot which emits `cancellation_type::total` when
+  // this `Async` gets cancelled. Makes `asio::get_associated_cancellation_slot`
+  // work on `Async`. Operations started with `Async` (with cancellation slot
+  // enabled) as the completion token don't need it: they get a slot of their
+  // own (see `async_result` below).
+  //
+  // If cancellation slot is disabled (which is the default), returns
+  // an unconnected slot.
   //
   // NOTE: The slot doesn't fire if this `Async` was already cancelled before
   // this function was first called.
   cancellation_slot_type get_cancellation_slot() const {
-    if (!_slot_state) {
-      _slot_state = std::make_unique<SlotState>();
-      _slot_state->connection =
-          const_cast<Cancel &>(_cancel).connect([state = _slot_state.get()] {
-            state->signal.emit(asio::cancellation_type::total);
-          });
+    if (!_cancellation_slot_enabled) {
+      return cancellation_slot_type{};
     }
 
-    return _slot_state->signal.slot();
+    if (_cancellation_slot_state == nullptr) {
+      _cancellation_slot_state = std::make_unique<CancellationSlotState>();
+      _cancellation_slot_state->connection =
+          const_cast<Cancel &>(_cancel).connect(
+              [state = _cancellation_slot_state.get()] {
+                state->signal.emit(asio::cancellation_type::total);
+              });
+    }
+
+    return _cancellation_slot_state->signal.slot();
   }
 
   bool is_cancelled() const { return _cancel; }
 
   /// Returns a `Async` derived from `this` but which does not get cancelled
   /// when `this` gets cancelled.
-  Async suppress_cancel() { return Async(_asio_yield, _trace); }
+  Async suppress_cancel() {
+    // Don't forward `_cancellation_slot_enabled` to avoid unnecessary
+    // allocation and connection of the cancellation signal (which is never
+    // fired anyway).
+    return Async(_asio_yield, _trace);
+  }
 
   friend std::ostream &operator<<(std::ostream &os, const Async &y) {
     return os << y._trace;
@@ -136,21 +176,30 @@ public:
   asio::yield_context asio_yield() const { return _asio_yield; }
 
 private:
-  template <typename, asio::completion_signature...>
-  friend class ::boost::asio::async_result;
+  explicit Async(asio::yield_context asio_yield, Cancel cancel, Trace trace,
+                 bool cancellation_slot_enabled)
+      : _asio_yield(asio_yield), _trace(std::move(trace)),
+        _cancel(std::move(cancel)),
+        _cancellation_slot_enabled(cancellation_slot_enabled) {}
 
-  struct SlotState {
+  struct CancellationSlotState {
     asio::cancellation_signal signal;
     Cancel::Connection connection;
   };
 
+  template <typename, asio::completion_signature...>
+  friend class ::boost::asio::async_result;
+
   asio::yield_context _asio_yield;
   Trace _trace;
   Cancel _cancel;
+
+  bool _cancellation_slot_enabled = false;
+
   // Created lazily by `get_cancellation_slot`. Heap allocated so that its
   // address (captured by the `Cancel` connection) survives moves. Must be
   // declared after `_cancel` so it's destroyed (and disconnected) first.
-  mutable std::unique_ptr<SlotState> _slot_state;
+  mutable std::unique_ptr<CancellationSlotState> _cancellation_slot_state;
 };
 
 static_assert(
@@ -362,7 +411,13 @@ private:
 
     using OurSig = typename detail::ChangeSig<Signature>::type;
 
-    // Per-operation cancellation: emit on `signal` when the `Cancel` fires.
+    cancellation_slot slot;
+    cancellation_signal signal;
+    ouinet::Cancel::Connection connection;
+
+    // Per-operation cancellation (if enabled, see
+    // `Async::with_cancellation_slot`) emit on `signal` when the `Cancel`
+    // fires.
     //
     // A `Cancel` that has already fired doesn't fire new connections, so an
     // operation started with an already cancelled `Async` is not interrupted
@@ -373,17 +428,19 @@ private:
     // `yield_context` this function returns only after the operation
     // completes. `connection` is declared after `signal` so it's destroyed
     // (and disconnected) first.
-    cancellation_signal signal;
-    auto connection = const_cast<ouinet::Cancel &>(token._cancel).connect([&] {
-      signal.emit(cancellation_type::total);
-    });
+    if (token._cancellation_slot_enabled) {
+      connection = const_cast<ouinet::Cancel &>(token._cancel).connect([&] {
+        signal.emit(cancellation_type::total);
+      });
+      slot = signal.slot();
+    }
 
     return async_initiate<yield_context, OurSig>(
         [&, init = std::forward<Initiation>(initiation)](
             auto &&handler, auto &&...call_args) mutable {
           std::move(init)(
               detail::Wrap<std::decay_t<decltype(handler)>, Signature>{
-                  std::forward<decltype(handler)>(handler), signal.slot()},
+                  std::forward<decltype(handler)>(handler), slot},
               std::forward<decltype(call_args)>(call_args)...);
 
           // NOTE: Don't touch anything captured by reference past this
