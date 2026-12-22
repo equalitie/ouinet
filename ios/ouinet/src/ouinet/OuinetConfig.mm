@@ -11,7 +11,8 @@
   NSString* injectorCredentials;
   NSString* injectorTlsCert;
   NSString* injectorTlsCertPath;
-  NSString* tlsCaCertStoreDir;
+  NSString* originCaCertStorePath;
+  BOOL originCaCertStoreAutoUpdate;
   NSString* tlsCaCertCn;
   NSString* cacheType;
   NSString* listenOnTcp;
@@ -300,9 +301,14 @@
   return injectorTlsCertPath;
 }
 
-- (NSString*)getTlsCaCertStoreDir;
+- (NSString*)getOriginCaCertStorePath;
 {
   return [NSString stringWithFormat: @"%@/cacert.pem", ouinetDirectory];
+}
+
+- (BOOL)getOriginCaCertStoreAutoUpdate
+{
+  return originCaCertStoreAutoUpdate;
 }
 
 - (NSString*)getTlsCaCertCn
