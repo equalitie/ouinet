@@ -82,7 +82,7 @@
 
 - (NSString*)getInjectorTlsCertPath;
 
-- (NSString*)getTlsCaCertStoreDir;
+- (NSString*)getOriginCaCertStorePath;
 
 - (NSString*)getTlsCaCertCn;
 
