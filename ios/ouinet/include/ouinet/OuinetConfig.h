@@ -84,6 +84,8 @@
 
 - (NSString*)getOriginCaCertStorePath;
 
+- (BOOL) getOriginCaCertStoreAutoUpdate;
+
 - (NSString*)getTlsCaCertCn;
 
 - (NSString*)getCacheType;
