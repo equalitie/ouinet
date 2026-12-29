@@ -8,6 +8,7 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/optional/optional_io.hpp>
+#include <boost/url.hpp>
 #include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -39,11 +40,13 @@
 #include "session.h"
 #include "split_string.h"
 #include "ssl/ca_certificate.h"
+#include "ssl/ca_updater.h"
 #include "ssl/dummy_certificate.h"
 #include "ssl/util.h"
 #include "swarm_calculator.h"
 #include "util.h"
 #include "util/condition_variable.h"
+#include "util/file_io.h"
 
 #include "ouiservice.h"
 #include "ouiservice/bep5/client.h"
@@ -387,7 +390,7 @@ private:
   // statistics which we don't want to meter.
   template <class Rq>
   std::expected<Session, sys::error_code>
-  fetch_fresh_from_origin(Rq, asio::ssl::context &,
+  fetch_fresh_from_origin(Rq, ssl::SslContextVariant,
                           std::optional<metrics::Request> metrics, Async);
 
   // Metrics is optional because we use this function also for sending
@@ -395,7 +398,7 @@ private:
   template <class Rq>
   std::expected<Session, sys::error_code>
   fetch_fresh_through_connect_proxy(const Rq &, InjectingCacheType,
-                                    asio::ssl::context &,
+                                    ssl::SslContextVariant,
                                     std::optional<metrics::Request>, Async);
 
   [[nodiscard]]
@@ -477,7 +480,7 @@ private:
 
   [[nodiscard]]
   std::expected<GenericStream, sys::error_code>
-  connect_to_origin(const http::request_header<> &, asio::ssl::context &,
+  connect_to_origin(const http::request_header<> &, ssl::SslContextVariant,
                     Async);
 
   unique_ptr<OuiServiceClient> maybe_wrap_tls(unique_ptr<OuiServiceClient>);
@@ -757,6 +760,247 @@ private:
   shared_ptr<dns::Resolver> _dns_resolver;
   std::optional<I2pService> _i2p_service;
   std::shared_ptr<SwarmCalculator> _swarm_calculator;
+
+  struct Routes : Dispatcher::Routes {
+    SysResult<ClientFrontEnd::Response> front_end(const Request &rq,
+                                                  Async yield) override {
+      return client_state.fetch_fresh_from_front_end(rq, yield);
+    }
+
+    SysResult<Session> origin(const Request &rq_, Async yield) override {
+      auto rq = rq_;
+      // Avoid leaking to non-injectors
+      util::remove_ouinet_fields_ref(rq);
+
+      auto metrics = client_state._metrics.new_origin_request();
+
+      return client_state.fetch_fresh_from_origin(
+          rq, ssl::SslContextVariant{client_state._config.origin_ssl_ctx()},
+          std::move(metrics), yield);
+    }
+
+    SysResult<Session> public_injector(const CacheInjectRequest &rq,
+                                       Async yield) override {
+      return client_state.fetch_fresh_through_simple_proxy(rq, yield);
+    }
+
+    SysResult<Session> private_injector(InjectingCacheType cache_type,
+                                        const Request &rq_,
+                                        Async yield) override {
+      auto rq = rq_;
+
+      SysResult<Session> session;
+
+      if (rq.target().starts_with("https://")) {
+        auto metrics = client_state._metrics.new_private_injector_request();
+
+        util::remove_ouinet_fields_ref(rq);
+
+        session = client_state.fetch_fresh_through_connect_proxy(
+            rq, cache_type,
+            ssl::SslContextVariant{client_state._config.origin_ssl_ctx()},
+            std::move(metrics), yield.tag("connect"));
+      } else {
+        auto insecure_rq = InsecureRequest::from(cache_type, std::move(rq));
+
+        if (!insecure_rq) {
+          return std::unexpected(asio::error::invalid_argument);
+        }
+
+        session = client_state.fetch_fresh_through_simple_proxy(
+            std::move(*insecure_rq), yield.tag("simple"));
+      }
+
+      LOG_DEBUG(yield, " Proxy fetch; ec=",
+                session ? sys::error_code() : session.error());
+
+      return session;
+    }
+
+    SysResult<Session> distributes_cache(const CacheRetrieveRequest &rq,
+                                         Async yield) override {
+      return client_state.fetch_stored_in_dcache(rq, yield);
+    }
+
+    SysResult<Session> external_proxy(asio::ip::tcp::endpoint proxy_ep,
+                                      const Request &rq, Async yield) override {
+      return client_state.fetch_through_external_proxy(proxy_ep, rq,
+                                                       yield.tag("ext_proxy"));
+    }
+
+    boost::posix_time::time_duration max_cached_age() override {
+      return client_state._config.max_cached_age();
+    }
+
+    bool is_injector_starting() override {
+      return client_state._injector_utp &&
+             !client_state._injector_utp->has_result();
+    }
+
+    Routes(State &client_state) : client_state(client_state) {}
+    State &client_state;
+  };
+
+  std::expected<std::string, sys::error_code>
+  download(const std::string_view url, Async yield,
+           const std::size_t max_file_size = 0,
+           const unsigned max_redirects = 0) {
+    const auto url_parsed = boost::urls::parse_uri(url);
+    if (!url_parsed) {
+      LOG_ERROR(yield, " Failed to parse URL: ", url_parsed.error());
+      return std::unexpected{url_parsed.error()};
+    }
+    boost::urls::url current_url{*url_parsed};
+    current_url.remove_fragment();
+
+    Routes routes(*this);
+    Dispatcher dispatcher(yield.get_executor(), routes);
+
+    unsigned redirects_followed = 0;
+    for (;;) {
+      const auto scheme_id = current_url.scheme_id();
+      if (scheme_id == boost::urls::scheme::http) {
+        current_url.set_scheme("http");
+      } else if (scheme_id == boost::urls::scheme::https) {
+        current_url.set_scheme("https");
+      } else {
+        LOG_ERROR(yield, " Unsupported URL scheme: ", current_url.scheme());
+        return std::unexpected{asio::error::operation_not_supported};
+      }
+      if (!current_url.has_authority() || current_url.encoded_host().empty()) {
+        LOG_ERROR(yield, " URL has no host");
+        return std::unexpected{asio::error::invalid_argument};
+      }
+
+      Request request{http::verb::get, current_url.buffer(), 11};
+      const auto host_and_port = current_url.encoded_host_and_port();
+      request.set(http::field::host, host_and_port);
+
+      const auto route = Route::choose(request, this->_config);
+      if (!route) {
+        LOG_ERROR(yield, " Failed to choose route");
+        return std::unexpected{
+            sys::errc::make_error_code(sys::errc::network_unreachable)};
+      }
+
+      if (std::holds_alternative<Route::FrontEnd>(route->value)) {
+        LOG_ERROR(yield, " downloads through the front end are not supported");
+        return std::unexpected{asio::error::operation_not_supported};
+      }
+
+      auto response = dispatcher.dispatch(request, *route, yield);
+      if (!response) {
+        LOG_ERROR(yield, " Failed to dispatch request: ", response.error());
+        return std::unexpected{response.error()};
+      }
+      const auto &header = response->header();
+      const auto http_code = header.result_int();
+
+      const bool is_redirect = http_code == 301 || http_code == 302 ||
+                               http_code == 303 || http_code == 307 ||
+                               http_code == 308;
+
+      if (is_redirect) {
+        const auto location_it = header.find(http::field::location);
+        if (location_it == header.end() || location_it->value().empty()) {
+          LOG_ERROR(yield, " Redirect response has no Location header; HTTP: ",
+                    http_code);
+          return std::unexpected{
+              sys::errc::make_error_code(sys::errc::protocol_error)};
+        }
+
+        if (redirects_followed >= max_redirects) {
+          LOG_ERROR(yield, " Too many redirects; limit: ", max_redirects);
+          return std::unexpected{
+              sys::errc::make_error_code(sys::errc::too_many_links)};
+        }
+
+        const auto location_parsed =
+            boost::urls::parse_uri_reference(location_it->value());
+        if (!location_parsed) {
+          LOG_ERROR(yield, " Failed to parse redirect Location: ",
+                    location_parsed.error());
+          return std::unexpected{location_parsed.error()};
+        }
+
+        // boost::urls::resolve is needed to handle all forms of URLs:
+        // absolute and relative values
+        // for example "Location: ?hello=world"
+        boost::urls::url next_url;
+        const auto resolved =
+            boost::urls::resolve(current_url, *location_parsed, next_url);
+        if (!resolved) {
+          LOG_ERROR(yield,
+                    " Failed to resolve redirect URL: ", resolved.error());
+          return std::unexpected{resolved.error()};
+        }
+
+        next_url.remove_fragment();
+        current_url = std::move(next_url);
+        ++redirects_followed;
+
+        LOG_DEBUG(yield, " Following HTTP ", http_code, " redirect (",
+                  redirects_followed, "/", max_redirects, ")");
+        continue;
+      }
+
+      if (http_code / 100 != 2) {
+        LOG_ERROR(yield, " Download failed. HTTP response: ", http_code);
+        return std::unexpected{
+            sys::errc::make_error_code(sys::errc::network_unreachable)};
+      }
+
+      return std::visit(
+          overloaded{
+              [](Dispatcher::Response::FrontEnd &)
+                  -> std::expected<std::string, sys::error_code> {
+                return std::unexpected{asio::error::operation_not_supported};
+              },
+              [&](auto &alternative)
+                  -> std::expected<std::string, sys::error_code> {
+                std::string body;
+                const auto append_bytes = [&](const auto &bytes) -> bool {
+                  if (max_file_size > 0) {
+                    if (bytes->size() > max_file_size ||
+                        body.size() > max_file_size - bytes->size()) {
+                      LOG_ERROR(yield, "Response body exceeds maximum size of ",
+                                max_file_size, " bytes");
+                      return false;
+                    }
+                  }
+                  if (!bytes->empty()) {
+                    body.append(reinterpret_cast<const char *>(bytes->data()),
+                                bytes->size());
+                  }
+                  return true;
+                };
+
+                for (;;) {
+                  auto part = alternative.session.async_read_part(yield);
+                  if (!part.has_value())
+                    return std::unexpected{part.error()};
+
+                  if (auto &optional_part = *part; optional_part.has_value()) {
+                    if (optional_part->is_body()) {
+                      if (!append_bytes(optional_part->as_body())) {
+                        return std::unexpected{sys::errc::make_error_code(
+                            sys::errc::file_too_large)};
+                      }
+                    } else if (optional_part->is_chunk_body()) {
+                      if (!append_bytes(optional_part->as_chunk_body())) {
+                        return std::unexpected{sys::errc::make_error_code(
+                            sys::errc::file_too_large)};
+                      }
+                    }
+                  } else {
+                    break;
+                  }
+                }
+                return body;
+              }},
+          response.value().value);
+    }
+  }
 };
 
 //------------------------------------------------------------------------------
@@ -982,7 +1226,7 @@ Client::State::fetch_through_external_proxy(asio::ip::tcp::endpoint proxy_ep,
 
 std::expected<GenericStream, sys::error_code>
 Client::State::connect_to_origin(const http::request_header<> &rq,
-                                 asio::ssl::context &tls_ctx, Async yield) {
+                                 ssl::SslContextVariant tls_ctx, Async yield) {
   auto host_port = util::get_host_port(rq);
 
   if (!host_port) {
@@ -1090,7 +1334,7 @@ Client::State::fetch_fresh_from_front_end(const Request &rq, Async yield) {
 //------------------------------------------------------------------------------
 template <class Rq>
 std::expected<Session, sys::error_code>
-Client::State::fetch_fresh_from_origin(Rq rq, asio::ssl::context &tls_ctx,
+Client::State::fetch_fresh_from_origin(Rq rq, ssl::SslContextVariant tls_ctx,
                                        std::optional<metrics::Request> metrics,
                                        Async yield) {
   Async timeout_yield = yield;
@@ -1111,7 +1355,7 @@ Client::State::fetch_fresh_from_origin(Rq rq, asio::ssl::context &tls_ctx,
     if (maybe_con) {
       con = std::move(*maybe_con);
     } else {
-      auto stream = connect_to_origin(rq, tls_ctx, timeout_yield);
+      auto stream = connect_to_origin(rq, std::move(tls_ctx), timeout_yield);
 
       if (!stream) {
         sys::error_code ec = stream.error();
@@ -1167,7 +1411,7 @@ Client::State::fetch_fresh_from_origin(Rq rq, asio::ssl::context &tls_ctx,
 template <class Rq>
 std::expected<Session, sys::error_code>
 Client::State::fetch_fresh_through_connect_proxy(
-    const Rq &rq, InjectingCacheType cache_type, asio::ssl::context &tls_ctx,
+    const Rq &rq, InjectingCacheType cache_type, ssl::SslContextVariant tls_ctx,
     std::optional<metrics::Request> metrics, Async yield) {
   // TODO: We're not re-using connections here. It's because the
   // ConnectionPool as it is right now can only work with http requests
@@ -1267,8 +1511,8 @@ Client::State::fetch_fresh_through_connect_proxy(
 
         std::expected<GenericStream, sys::error_code> con_e;
         if (url->scheme == "https") {
-          con_e = ssl::util::client_handshake(std::move(inj_con), tls_ctx,
-                                              url->host, yield);
+          con_e = ssl::util::client_handshake(
+              std::move(inj_con), std::move(tls_ctx), url->host, yield);
         } else {
           con_e = std::move(inj_con);
         }
@@ -1499,11 +1743,14 @@ void Client::State::send_metrics_record(std::string_view record_name,
   req.body().more = false;
   req.prepare_payload();
 
-  auto &tls_ctx =
-      server_conf.cacert ? *server_conf.cacert : _config.origin_ssl_ctx();
+  ssl::SslContextVariant tls_ctx{
+      server_conf.cacert
+          ? ssl::SslContextVariant{std::ref(server_conf.cacert.value())}
+          : ssl::SslContextVariant{_config.origin_ssl_ctx()}};
 
   // Try sending the record to the origin directly.
-  auto direct_session = fetch_fresh_from_origin(req, tls_ctx, {}, yield);
+  auto direct_session =
+      fetch_fresh_from_origin(req, std::move(tls_ctx), {}, yield);
 
   // We're only interested in the header of the response. We use this to read
   // and ignore the rest of the response so the connection can potentially be
@@ -1685,10 +1932,6 @@ Client::State::ssl_mitm_handshake(GenericStream &&con, const Request &con_req,
         dummy_crt.pem_certificate() + _ca_certificate->pem_certificate());
   }
 
-  auto ssl_context = ssl::util::get_server_context(
-      *crt_chain, _ca_certificate->pem_private_key(),
-      _ca_certificate->pem_dh_param());
-
   // Send back OK to let the UA know we have the "tunnel"
   http::response<http::string_body> res{http::status::ok, con_req.version()};
   // No ``res.prepare_payload()`` since no payload is allowed for CONNECT:
@@ -1697,7 +1940,10 @@ Client::State::ssl_mitm_handshake(GenericStream &&con, const Request &con_req,
     return std::unexpected(r.error());
   }
 
-  auto ssl_sock = SslStream<GenericStream>(std::move(con), ssl_context);
+  auto ssl_sock = SslStream<GenericStream>(
+      std::move(con), ssl::SslContextVariant{ssl::util::get_server_context(
+                          *crt_chain, _ca_certificate->pem_private_key(),
+                          _ca_certificate->pem_dh_param())});
 
   if (auto r = ssl_sock->async_handshake(asio::ssl::stream_base::server, yield);
       !r) {
@@ -1747,7 +1993,8 @@ Client::State::maybe_handle_websocket_upgrade(GenericStream &browser,
   // TODO: Reuse existing connections to origin and injectors.  Currently
   // this is hard because those are stored not as streams but as
   // ConnectionPool::Connection.
-  auto origin = connect_to_origin(rq, _config.origin_ssl_ctx(), yield);
+  auto origin = connect_to_origin(
+      rq, ssl::SslContextVariant{_config.origin_ssl_ctx()}, yield);
 
   if (!origin)
     return std::unexpected(origin.error());
@@ -1840,84 +2087,6 @@ void Client::State::serve_request(GenericStream &&con, Async yield_) {
   Cancel cancel(_shutdown_signal);
 
   auto close_con_slot = _shutdown_signal.connect([&con] { con.close(); });
-
-  struct Routes : Dispatcher::Routes {
-    SysResult<ClientFrontEnd::Response> front_end(const Request &rq,
-                                                  Async yield) override {
-      return client_state.fetch_fresh_from_front_end(rq, yield);
-    }
-
-    SysResult<Session> origin(const Request &rq_, Async yield) override {
-      auto rq = rq_;
-      // Avoid leaking to non-injectors
-      util::remove_ouinet_fields_ref(rq);
-
-      auto metrics = client_state._metrics.new_origin_request();
-
-      return client_state.fetch_fresh_from_origin(
-          rq, client_state._config.origin_ssl_ctx(), std::move(metrics), yield);
-    }
-
-    SysResult<Session> public_injector(const CacheInjectRequest &rq,
-                                       Async yield) override {
-      return client_state.fetch_fresh_through_simple_proxy(rq, yield);
-    }
-
-    SysResult<Session> private_injector(InjectingCacheType cache_type,
-                                        const Request &rq_,
-                                        Async yield) override {
-      auto rq = rq_;
-
-      SysResult<Session> session;
-
-      if (rq.target().starts_with("https://")) {
-        auto metrics = client_state._metrics.new_private_injector_request();
-
-        util::remove_ouinet_fields_ref(rq);
-
-        session = client_state.fetch_fresh_through_connect_proxy(
-            rq, cache_type, client_state._config.origin_ssl_ctx(),
-            std::move(metrics), yield.tag("connect"));
-      } else {
-        auto insecure_rq = InsecureRequest::from(cache_type, std::move(rq));
-
-        if (!insecure_rq) {
-          return std::unexpected(asio::error::invalid_argument);
-        }
-
-        session = client_state.fetch_fresh_through_simple_proxy(
-            std::move(*insecure_rq), yield.tag("simple"));
-      }
-
-      LOG_DEBUG(yield, " Proxy fetch; ec=",
-                session ? sys::error_code() : session.error());
-
-      return session;
-    }
-
-    SysResult<Session> distributes_cache(const CacheRetrieveRequest &rq,
-                                         Async yield) override {
-      return client_state.fetch_stored_in_dcache(rq, yield);
-    }
-
-    SysResult<Session> external_proxy(asio::ip::tcp::endpoint proxy_ep,
-                                      const Request &rq, Async yield) override {
-      return client_state.fetch_through_external_proxy(proxy_ep, rq,
-                                                       yield.tag("ext_proxy"));
-    }
-
-    boost::posix_time::time_duration max_cached_age() override {
-      return client_state._config.max_cached_age();
-    }
-
-    bool is_injector_starting() override {
-      return client_state._injector_utp &&
-             !client_state._injector_utp->has_result();
-    }
-
-    Routes(State &client_state) : client_state(client_state) {}
-    State &client_state;
-  };
 
   Routes routes(*this);
   Dispatcher dispatcher(yield_.get_executor(), routes);
@@ -2566,10 +2735,11 @@ void Client::State::start_ouinet() {
                                   _ca_certificate->pem_certificate());
             }
 
-            auto ssl_context = ssl::util::get_server_context(
-                *crt_chain, _ca_certificate->pem_private_key(),
-                _ca_certificate->pem_dh_param());
-            auto ssl_sock = SslStream<GenericStream>(std::move(c), ssl_context);
+            auto ssl_sock = SslStream<GenericStream>(
+                std::move(c),
+                ssl::SslContextVariant{ssl::util::get_server_context(
+                    *crt_chain, _ca_certificate->pem_private_key(),
+                    _ca_certificate->pem_dh_param())});
 
             const auto handshake_result =
                 ssl_sock->async_handshake(asio::ssl::stream_base::server, y);
@@ -2611,11 +2781,12 @@ void Client::State::start_ouinet() {
                                         _ca_certificate->pem_certificate());
               }
 
-              auto ssl_context = ssl::util::get_server_context(
-                  *crt_chain, _ca_certificate->pem_private_key(),
-                  _ca_certificate->pem_dh_param());
-              auto ssl_sock =
-                  SslStream<GenericStream>(std::move(c), ssl_context);
+              auto ssl_sock = SslStream<GenericStream>(
+                  std::move(c),
+                  ssl::SslContextVariant{ssl::util::get_server_context(
+                      *crt_chain, _ca_certificate->pem_private_key(),
+                      _ca_certificate->pem_dh_param())});
+
               const auto handshake_result = ssl_sock->async_handshake(
                   asio::ssl::stream_base::server, yield);
               if (!handshake_result.has_value()) {
@@ -2687,6 +2858,49 @@ void Client::State::start_ouinet() {
                  });
 
   get_or_create_i2p_service();
+
+  if (_config.is_origin_ca_cert_store_auto_update_enabled()) {
+    spawn_detached(
+        _ctx.get_executor(), _shutdown_signal, _trace.tag("ca-updater"),
+        [this](Async yield) {
+          class ClientCAUpdate : public ssl::ca_updater::CACertUpdater {
+          private:
+            ClientConfig &_config;
+            Client::State &_state;
+            Async &_yield;
+
+          protected:
+            bool was_stopped() override { return _state.was_stopped(); }
+
+            std::expected<std::string, sys::error_code>
+            download(const std::string_view url,
+                     const std::size_t max_file_size,
+                     const unsigned max_redirects) override {
+              return _state.download(url, _yield, max_file_size, max_redirects);
+            }
+
+            void on_update(asio::ssl::context &&new_ctx,
+                           const std::string_view cacert_filename) override {
+              _config.reload_origin_ssl_ctx(std::move(new_ctx), cacert_filename,
+                                            _yield);
+            }
+
+          public:
+            ClientCAUpdate(const std::string_view origin_ca_cert_store_path,
+                           ClientConfig &config, Client::State &state,
+                           Async &yield)
+                : CACertUpdater(origin_ca_cert_store_path, yield),
+                  _config(config), _state(state), _yield(yield) {}
+          };
+
+          Client::State &client_state = *this;
+          ClientCAUpdate updater{
+              client_state._config.origin_ca_cert_store_path(),
+              client_state._config, client_state, yield};
+
+          updater.update_loop();
+        });
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -2699,8 +2913,8 @@ Client::State::maybe_wrap_tls(unique_ptr<OuiServiceClient> client) {
     return client;
   }
 
-  return make_unique<ouiservice::TlsOuiServiceClient>(std::move(client),
-                                                      inj_ctx);
+  return make_unique<ouiservice::TlsOuiServiceClient>(
+      std::move(client), ssl::SslContextVariant{inj_ctx});
 }
 
 void Client::State::setup_injectors() {

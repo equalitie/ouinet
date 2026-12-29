@@ -12,6 +12,7 @@
 #include "api.h"
 #include "generic_stream.h"
 #include "or_throw.h"
+#include "ssl/context.h"
 #include "util/async.h"
 #include "util/ssl_stream.h"
 
@@ -53,7 +54,7 @@ static inline std::string read_bio(BIO *bio) {
 // using SNI.  Verification against a valid CA is done in any case.
 template <class Stream>
 static inline std::expected<ouinet::GenericStream, sys::error_code>
-client_handshake(Stream &&con, boost::asio::ssl::context &ssl_context,
+client_handshake(Stream &&con, ouinet::ssl::SslContextVariant ssl_ctx,
                  const std::string &host, Async yield) {
   using namespace std;
   using namespace ouinet;
@@ -61,7 +62,7 @@ client_handshake(Stream &&con, boost::asio::ssl::context &ssl_context,
 
   boost::system::error_code ec;
 
-  auto ssl_sock = SslStream<Stream>(std::move(con), ssl_context);
+  auto ssl_sock = SslStream<Stream>(std::move(con), std::move(ssl_ctx));
   bool check_host = host.length() > 0;
 
   if (check_host)
@@ -114,6 +115,8 @@ get_server_context(const std::string &cert_chain,
 }
 
 OUINET_COMMON_API void load_tls_ca_certificates(asio::ssl::context &ctx);
+OUINET_COMMON_API void load_system_tls_ca_certificates(asio::ssl::context &ctx,
+                                                       sys::error_code &ec);
 OUINET_COMMON_API void load_tls_ca_certificates(asio::ssl::context &ctx,
                                                 const std::string &path_str);
 

@@ -1,6 +1,10 @@
 #pragma once
 
+#include "file_io.h"
+
 #include <array>
+#include <charconv>
+#include <concepts>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -190,6 +194,65 @@ inline SHA256::digest_type sha256_digest(const Arg &arg, const Rest &...rest) {
 template <class Arg, class... Rest>
 inline SHA512::digest_type sha512_digest(const Arg &arg, const Rest &...rest) {
   return SHA512::digest(arg, rest...);
+}
+
+template <class T>
+concept SupportedHashAlgorithm =
+    std::same_as<T, SHA1> || std::same_as<T, SHA256> || std::same_as<T, SHA512>;
+template <SupportedHashAlgorithm HashAlgo>
+std::expected<typename HashAlgo::digest_type, sys::error_code>
+file_digest(fs::path path, Async yield) {
+  auto handle = file_io::open_readonly(yield.get_executor(), path);
+  if (!handle.has_value())
+    return std::unexpected{handle.error()};
+
+  const auto file_size = file_io::file_size(handle.value());
+  if (!file_size.has_value())
+    return std::unexpected{file_size.error()};
+
+  std::string read_buffer;
+  read_buffer.resize(file_size.value(), '\0');
+  const auto file_data =
+      file_io::read(*handle, asio::buffer(read_buffer), yield);
+  if (!file_data.has_value())
+    return std::unexpected{file_data.error()};
+
+  return HashAlgo::digest(read_buffer);
+}
+
+template <typename Digest> std::string to_hex(const Digest &digest) {
+  std::string result;
+  result.reserve(digest.size() * 2);
+
+  for (const uint8_t byte : digest) {
+    constexpr char hex_chars[] = "0123456789abcdef";
+    result.push_back(hex_chars[(byte >> 4) & 0x0f]);
+    result.push_back(hex_chars[byte & 0x0f]);
+  }
+
+  return result;
+}
+
+template <typename Digest>
+std::optional<Digest> from_hex(const std::string_view hex) {
+  Digest result{};
+
+  if (hex.size() != result.size() * 2) {
+    // Invalid hex length
+    throw std::nullopt;
+  }
+
+  for (size_t i = 0; i < result.size(); ++i) {
+    const char *first = hex.data() + i * 2;
+    const char *last = first + 2;
+
+    const auto [ptr, ec] = std::from_chars(first, last, result[i], 16);
+    if (ec != std::errc{} || ptr != last) {
+      // Invalid hex
+      return {};
+    }
+  }
+  return result;
 }
 
 } // namespace ouinet::util
